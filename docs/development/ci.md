@@ -11,16 +11,52 @@
 文書だけの変更も対象に含め、パスによるワークフロー全体のスキップは行わない。
 PRでは読み取り権限の`pull_request`イベントを使い、秘密情報を必要としない。
 
-現在はアプリコードと技術スタックが未導入のため、次の検証を実行する。
+現在はアプリコードと技術スタックが未導入のため、文書とOpenSpecの開発基盤を検証する。
+Node.js 22.20.0以上とnpmを用意し、`npm ci`でlockfileから開発依存を導入する。
+CIではNode.js 24を使用する。
 
 | 検証 | ツール | ローカルでの実行例 |
 | --- | --- | --- |
-| Markdown | markdownlint-cli2 | `npx markdownlint-cli2@0.24.2 "**/*.md"` |
+| Markdown | markdownlint-cli2 0.24.2 | `npm run lint:md` |
+| 現行仕様と進行中Change | OpenSpec 2.3.0 | `npm run validate:openspec` |
+| Archive済みChangeの完了状態 | OpenSpec 2.3.0 | `npm run validate:openspec:archived` |
+| 公式生成Skill | 同じCLIでの再生成・完全一致 | 下記参照 |
 | GitHub Actionsの構文・式 | actionlint 1.7.12 | `actionlint` |
 
-markdownlint-cli2の実行にはNode.jsとnpm、actionlintには実行ファイルの導入が必要。
-CIではバージョンを固定したActionとDockerイメージを使用する。
+OpenSpecの検証は`--strict --no-interactive`で警告も失敗として扱う。
+`--all`は現行仕様と進行中Changeを検証し、`--archived`はArchiveのtasks完了を検証する。
+Archiveの過去deltaを現行仕様として再適用する検証ではない。
+意味の整合性は[OpenSpec運用](openspec.md)に従って別途レビューする。
+
+Markdown lintは既存の規則を維持し、管理文書とOpenSpec成果物に適用する。
+依存パッケージの文書と公式生成Skillは`.markdownlint-cli2.jsonc`で区別する。
+公式Skillは上流の書式を変更せず、CIで次の完全一致を確認する。
+追加・欠落・手編集した生成物は失敗する。
+
+```sh
+reference="$(mktemp -d)"
+npm run openspec -- init "$reference" --tools codex --scope project \
+  --profile core --no-animation
+diff --recursive --unified "$reference/.agents/skills" .agents/skills
+```
+
+上記はBash用。PowerShellでは一時ディレクトリに同じinitを実行し、ファイル一覧と
+各ファイルのSHA-256を比較する。生成先と比較対象を混同しない。
+actionlintは実行ファイルの導入が必要。
+CIではcommit SHAを固定したActionとバージョン固定のDockerイメージを使用する。
 commit前には`git diff --check`で差分の空白エラーも確認する。
+
+## 導入時の依存確認
+
+2026-12-05の`npm audit`は開発依存にhigh 3件、low 4件を報告した。
+highはOpenSpec → skills → tarの経路、lowはMarkdown lint → KaTeXの経路にある。
+OpenSpec 2.3.0のSkill生成は同梱テキストを一時ローカルディレクトリからコピーするため、
+tarによる外部アーカイブの展開を通らないことを導入済みコードで確認した。
+Markdown lintもHTMLの生成・ブラウザへの挿入を行わない。
+現行の検証経路では悪用条件に到達しないと判断し、上流の互換範囲を外す強制更新は行わない。
+CLIや依存の更新時、または2026-12-12までに再評価し、外部Skillの取得やHTML描画を
+追加する場合は先に修正版への移行を確認する。
+根拠は[tarの公式Advisory][tar-advisory]と[KaTeXの公式Advisory][katex-advisory]を参照する。
 
 ## アプリコードを追加するとき
 
@@ -56,3 +92,5 @@ CIのジョブ名を変更するPRでは、必須チェックの登録も合わ�
 イベントの仕様は[GitHub Actionsの公式資料][events]を参照する。
 
 [events]: https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows
+[tar-advisory]: https://github.com/advisories/GHSA-7c32-79xj-j3jp
+[katex-advisory]: https://github.com/advisories/GHSA-238p-pmpm-9mq7

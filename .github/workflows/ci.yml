@@ -22,10 +22,30 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Lint Markdown
-        uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          globs: '**/*.md'
+          node-version: '24'
+          cache: npm
+
+      - name: Install development tools
+        run: npm ci
+
+      - name: Lint Markdown
+        run: npm run lint:md
+
+      - name: Validate OpenSpec specs and changes
+        run: npm run validate:openspec
+
+      - name: Validate archived OpenSpec changes
+        run: npm run validate:openspec:archived
+
+      - name: Verify official OpenSpec skills
+        shell: bash
+        run: |
+          reference="$(mktemp -d)"
+          npm run openspec -- init "$reference" --tools codex --scope project --profile core --no-animation
+          diff --recursive --unified "$reference/.agents/skills" .agents/skills
 
       - name: Lint GitHub Actions workflows
         uses: docker://rhysd/actionlint:1.7.12
