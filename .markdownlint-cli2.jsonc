@@ -1,0 +1,7 @@
+{
+  "ignores": [
+    "node_modules/**",
+    ".agents/skills/openspec/**",
+    ".agents/skills/openspec-*/**"
+  ]
+}

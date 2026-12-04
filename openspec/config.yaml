@@ -1,0 +1,33 @@
+schema: spec-driven
+skillsScope: project
+
+context: |
+  task-inbox-mdは、Org-modeに着想を得たMarkdown中心のタスク管理プロジェクト。
+  アプリコードと技術スタックは未導入。Node.jsは現時点では開発ツール用。
+  開発Intent（目的・背景・判断理由）をChangeに蓄積する。
+  成果物の本文は日本語とし、OpenSpecの構造見出し、SHALL/MUST、WHEN/THENなどの
+  構文キーワード、識別子、コマンドは原表記を保つ。
+  標準coreワークフローとspec-driven Schemaを使い、独自Schemaや独自Skillは作らない。
+  詳細度は変更規模とリスクに比例させ、必要な成果物を短く具体的に記述する。
+  AGENTS.mdを入口とし、詳細はdocs/development/openspec.mdと、必要な既存規約だけ読む。
+
+rules:
+  proposal:
+    - 目的・背景、変更範囲と対象外、既存文書への影響を簡潔に残す。
+  specs:
+    - 変更する振る舞いだけを要件と観察可能なシナリオで表し、既存のcapabilityを再利用する。
+  design:
+    - 判断理由、代替案、リスクを変更規模に応じて記録する。条件付き成果物は標準指示に従う。
+  tasks:
+    - 実装、関連する検証、文書・仕様の整合性確認、Archive前の確認を追跡可能にする。
+
+operations:
+  apply:
+    guidance:
+      - CONTRIBUTING.mdに従い作業ブランチで実装し、検証結果を確認してからtasksを完了にする。
+      - 実装中にIntentや仕様が変わったら、関連するChange成果物を更新する。
+  archive:
+    guidance:
+      - tasksの完了と検証・レビュー結果を確認し、未完了や不整合があればArchiveしない。
+      - deltaを現行仕様へ反映し、関連文書と実装との整合性を確認する。
+      - Archiveと現行仕様の更新も同じ作業ブランチに含め、PRとCIを経由する。

@@ -1,0 +1,18 @@
+{
+  "name": "task-inbox-md",
+  "private": true,
+  "description": "Markdownを中心とするタスク管理プロジェクトの開発ツール",
+  "engines": {
+    "node": ">=22.20.0"
+  },
+  "scripts": {
+    "openspec": "openspec",
+    "lint:md": "markdownlint-cli2 \"**/*.md\"",
+    "validate:openspec": "openspec validate --all --strict --no-interactive",
+    "validate:openspec:archived": "openspec validate --archived --strict --no-interactive"
+  },
+  "devDependencies": {
+    "@fission-ai/openspec": "2.3.0",
+    "markdownlint-cli2": "0.24.2"
+  }
+}
