@@ -36,6 +36,9 @@ CIとローカルで同じ検証を実行し、依存はロックファイルを
 
 ## GitHub側での`main`保護
 
+リポジトリのSettings → General → Pull Requestsで`Allow auto-merge`を有効にする。
+各PRでも作成直後にオートマージを有効化する。手順は[開発フロー](../../CONTRIBUTING.md)を参照する。
+
 文書とワークフローの追加だけでは直接pushや失敗したPRのマージを禁止できない。
 管理者がリポジトリのSettingsから、`main`を対象とする有効なbranch ruleset、
 または同等のbranch protectionを設定する。
