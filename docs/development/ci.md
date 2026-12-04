@@ -11,13 +11,18 @@
 文書だけの変更も対象に含め、パスによるワークフロー全体のスキップは行わない。
 PRでは読み取り権限の`pull_request`イベントを使い、秘密情報を必要としない。
 
-現在はアプリコードと技術スタックが未導入のため、文書とOpenSpecの開発基盤を検証する。
+TaskInbox.md本体、Quintモデル、文書とOpenSpecの開発基盤を検証する。
 Node.js 22.20.0以上とnpmを用意し、`npm ci`でlockfileから開発依存を導入する。
 CIではNode.js 24を使用する。
 
 | 検証 | ツール | ローカルでの実行例 |
 | --- | --- | --- |
 | Markdown | markdownlint-cli2 0.24.2 | `npm run lint:md` |
+| 型検査 | TypeScript 7.0.2 | `npm run typecheck` |
+| 単体・故障注入 | Node.js test runner | `npm test` |
+| モデルの型検査・不変条件 | Quint 0.35.0 | `npm run test:models` |
+| モデルベーステスト | ITFトレースを実装へ再生 | `npm run test:mbt` |
+| プラグインのビルド | esbuild 0.28.2 | `npm run build` |
 | 現行仕様と進行中Change | OpenSpec 2.3.0 | `npm run validate:openspec` |
 | Archive済みChangeの完了状態 | OpenSpec 2.3.0 | `npm run validate:openspec:archived` |
 | 公式生成Skill | 同じCLIでの再生成・完全一致 | 下記参照 |
@@ -29,6 +34,7 @@ Archiveの過去deltaを現行仕様として再適用する検証ではない�
 意味の整合性は[OpenSpec運用](openspec.md)に従って別途レビューする。
 
 Markdown lintは既存の規則を維持し、管理文書とOpenSpec成果物に適用する。
+ローカルの依存・生成Vault・キャッシュ・distは除外し、サンプルの原稿は検証する。
 依存パッケージの文書と公式生成Skillは`.markdownlint-cli2.jsonc`で区別する。
 公式Skillは上流の書式を変更せず、CIで次の完全一致を確認する。
 追加・欠落・手編集した生成物は失敗する。
@@ -69,6 +75,19 @@ CLIや依存の更新時、または2026-12-12までに再評価し、外部Skil
 `continue-on-error`や`--if-present`で必須検証を回避しない。
 CIとローカルで同じ検証を実行し、依存はロックファイルを使って再現する。
 新しい検証も`quality`ジョブに追加するか、分離したジョブを必須チェックへ登録する。
+
+## 実機テストと依存の実行
+
+`npm run test:e2e` はWindows上のインストール済みObsidianに接続する。
+専用Vaultとプロファイルだけを使い、既存Vaultは変更しない。GUIを持たないLinuxの
+qualityでは実行せず、実機の実行条件と結果を[検証記録](../verification.md)に残す。
+Quintモデルの範囲と再現方法は[モデル検証](../model-testing.md)を参照する。
+
+`.npmrc` で依存のinstall scriptを無効にする。esbuildはlockfileで導入する
+プラットフォーム別パッケージの実行ファイルを使用する。`npm ci` の後に型検査・
+テスト・モデル検証・ビルドを明示実行する。追加依存には既知のhigh/criticalはなく、
+上記のOpenSpecとMarkdown lint経由の既存7件は2026-12-05の再監査でも残っている。
+プラグインにバンドルする処理ではこれらを読み込まない。
 
 ## GitHub側での`main`保護
 

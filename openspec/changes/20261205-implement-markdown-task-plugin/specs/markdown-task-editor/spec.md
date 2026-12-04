@@ -1,0 +1,68 @@
+# Spec Delta
+
+## Purpose
+
+標準Markdownの行順・見出し・チェックボックスを主要な操作手段として維持しながら、
+対象ファイルのLive Previewに状態・期限・詳細リンクを加え、直接編集と補助UIを両立させる。
+
+## ADDED Requirements
+
+### Requirement: Markdownを正本としたタスクと明示的な作成
+
+プラグインは `TASK-数字` を持つチェックリストを認識し、行順・タイトル・状態をMarkdownから導出しなければならない（MUST）。
+Create TaskとAssign Task IDはVault内の既存IDとの衝突を検査し、createdを付与する（SHALL）。
+
+#### Scenario: 明示的にタスクを作る
+
+- **WHEN** 利用者がCreate Taskを実行する
+- **THEN** Inbox末尾に一意なIDとcreatedを持つタスクが追加される
+- **AND** 既存IDは変更されず、入力途中の行は自動変換されない
+
+#### Scenario: 疑似タスクと未知の構文
+
+- **WHEN** コードフェンス、Frontmatter、コードスパン、IDなしチェックリストを含む文書を解析する
+- **THEN** それらを独自操作の対象にせず、未知フィールドと未対応状態を保持する
+
+### Requirement: 対象エディタ限定の非永続UI
+
+プラグインは既定でInboxのLive Previewだけを装飾し、エディタ自身のファイルから適用範囲を判断する（MUST）。
+IDとタイトルを編集可能なテキストとして保持し、補助情報をMarkdownへ保存しない（MUST）。
+
+#### Scenario: 別ペインとSource Mode
+
+- **WHEN** Inboxと通常ノートを別ペインで開く、またはSource Modeに切り替える
+- **THEN** 対象外エディタで解析・メタデータI/O・Widget・パネルを生成しない
+- **AND** 通常の入力、選択、コピー、行移動、Undo/Redoが利用できる
+
+#### Scenario: メタデータの直接編集
+
+- **WHEN** 選択またはカーソルがメタデータを含む行へ入る
+- **THEN** 隠れていたインライン属性が編集可能になり、表示のみでは保存内容が変化しない
+
+### Requirement: 四状態と明示操作による日時
+
+プラグインはTODO、WIP、DONE、CANCELLEDを空白、`/`、`x`または`X`、`-`から導出する（SHALL）。
+通常クリックはTODO→WIP→DONE→TODO、CANCELLED→TODOで、キャンセルは明示指定する（SHALL）。
+WIPは左半分のアンバー、DONEは緑のチェック、CANCELLEDは水平線で表示する（SHALL）。
+
+#### Scenario: ライフサイクルとUndo
+
+- **WHEN** インラインタスクをWIP、DONE、TODOへ順に操作する
+- **THEN** startedは初回WIPで設定、DONEで保持されcompletedが設定、TODOで三つの状態日時が削除される
+- **AND** 一操作を一回のUndo/Redoで復元でき、createdとdueは維持される
+
+#### Scenario: 直接編集と同じ状態
+
+- **WHEN** 状態をテキスト編集する、既存状態を再指定する、またはUndoする
+- **THEN** 状態表示は追従するが、新しい日時を生成しない
+
+### Requirement: 設定とライフサイクル
+
+プラグインはInbox、Tasks、Doneのパスと主要表示設定を公開し、不正なVault相対パスを拒否する（MUST）。
+RibbonとOpen Inboxコマンドは通常エディタを開き、既存タブを再利用する（SHALL）。
+無効化時は装飾・イベント・タイマーを解除する（MUST）。
+
+#### Scenario: 設定変更と再ロード
+
+- **WHEN** 対象パスやテーマを変更し、プラグインを再ロードする
+- **THEN** 新しい対象にのみUIが表示され、古い装飾・イベントが重複しない

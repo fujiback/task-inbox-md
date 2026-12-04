@@ -28,11 +28,29 @@ jobs:
           node-version: '24'
           cache: npm
 
+      - name: Pin npm version
+        run: npm install --global npm@11.6.2 --ignore-scripts
+
       - name: Install development tools
         run: npm ci
 
       - name: Lint Markdown
         run: npm run lint:md
+
+      - name: Type check plugin and tests
+        run: npm run typecheck
+
+      - name: Unit and failure-injection tests
+        run: npm test
+
+      - name: Check Quint models and generate traces
+        run: npm run test:models
+
+      - name: Replay Quint traces against implementation
+        run: npm run test:mbt
+
+      - name: Build Obsidian plugin
+        run: npm run build
 
       - name: Validate OpenSpec specs and changes
         run: npm run validate:openspec

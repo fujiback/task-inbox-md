@@ -1,18 +1,42 @@
 {
   "name": "task-inbox-md",
+  "version": "0.1.0",
+  "type": "module",
   "private": true,
-  "description": "Markdownを中心とするタスク管理プロジェクトの開発ツール",
+  "packageManager": "npm@11.6.2",
+  "description": "TaskInbox.md — Markdownを中心とするObsidianタスク管理プラグイン",
   "engines": {
     "node": ">=22.20.0"
   },
   "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "node scripts/build.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.ts",
+    "test:models": "node scripts/models.mjs",
+    "test:mbt": "node --test tests/mbt/*.test.ts",
+    "test:e2e": "node scripts/e2e.mjs",
+    "prepare:test-vault": "node scripts/test-vault.mjs",
     "openspec": "openspec",
     "lint:md": "markdownlint-cli2 \"**/*.md\"",
     "validate:openspec": "openspec validate --all --strict --no-interactive",
     "validate:openspec:archived": "openspec validate --archived --strict --no-interactive"
   },
   "devDependencies": {
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.43.13",
     "@fission-ai/openspec": "2.3.0",
-    "markdownlint-cli2": "0.24.2"
+    "@informalsystems/quint": "0.35.0",
+    "@lezer/markdown": "1.8.3",
+    "@types/node": "24.19.4",
+    "esbuild": "0.28.2",
+    "markdownlint-cli2": "0.24.2",
+    "obsidian": "1.16.0",
+    "playwright": "1.65.2",
+    "typescript": "7.0.2"
+  },
+  "dependencies": {
+    "yaml": "2.9.1"
   }
 }

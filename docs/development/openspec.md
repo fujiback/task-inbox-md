@@ -21,7 +21,7 @@
 ## checkout後のセットアップ
 
 Node.js 22.20.0以上とnpmを用意し、リポジトリのルートで実行する。
-Node.jsは現時点では開発ツール用で、アプリの技術スタックは未選定。
+プラグイン本体はTypeScript、Node.jsは開発・検証用に使用する。
 
 ```sh
 npm ci
@@ -60,6 +60,11 @@ Changeを作らず、必要に応じてexploreで整理する。
    対象の仕様と変更箇所、関連テスト、必要な規約だけを読む。
 3. 次の表から現在の段階に必要な公式Skillだけを読み、その手順に従う。
    判断に迷う場合は標準の`openspec` Skillで次の操作を選ぶ。
+
+新しいChangeの名前は `YYYYMMDD-<intent>` とする。日付は作成日の日本時間、
+intentは小文字英数字のkebab-caseとする（例: `20261205-implement-markdown-task-plugin`）。
+日をまたいで実装を続けても作成日は変えない。既存のArchiveは改名しない。
+標準archiveが追加する `YYYY-MM-DD-` は完了日であり、作成日の接頭辞と併存する。
 
 | 段階 | 標準Skill | 成果 |
 | --- | --- | --- |
