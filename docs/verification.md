@@ -39,6 +39,7 @@ Playwright 1.65.2をDevToolsへ接続し、実行ごとの専用 `.test-vault-*/
 - Inboxのカーソル移動で全文解析の計数が増えないこと。
 - ライト／ダークの実際のスクリーンショット。
 - Source Mode、無効化・再有効化、パネルが重複せず原文が残ること。
+- 期限選択を開いたまま無効化した場合のダイアログ解除。
 - Ribbonのタブ再利用、Create Task、Vault全体のIDを避けるAssign Task ID。
 
 画像はローカルの `test-results/poc.png`、`split-light.png`、`split-dark.png` に出力し、

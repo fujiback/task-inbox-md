@@ -33,8 +33,13 @@ try {
   const page = context.pages()[0] ?? await context.waitForEvent('page');
   page.setDefaultTimeout(10000);
   await page.bringToFront();
-  page.on('console', message => { if (message.type() === 'error') console.error('Console:', message.text()); });
-  page.on('pageerror', error => console.error('Renderer:', error));
+  const runtimeErrors = [];
+  page.on('console', message => {
+    if (message.type() !== 'error') return;
+    if (message.text().startsWith('TaskInbox.md Error: 操作開始後にタスクが変更されました')) return;
+    runtimeErrors.push(message.text()); console.error('Console:', message.text());
+  });
+  page.on('pageerror', error => { runtimeErrors.push(String(error)); console.error('Renderer:', error); });
   await page.waitForFunction(() => globalThis.app?.workspace?.layoutReady);
   await page.evaluate(async () => {
     const file = app.vault.getFileByPath('Inbox.md');
@@ -110,6 +115,8 @@ try {
   await page.getByRole('button', { name: '確定', exact: true }).click(); await waitSource('TASK-1.*\\[labels:: design\\]');
   await page.locator('[data-taskinbox-id="TASK-1"]').click({ modifiers: ['Control'] });
   await page.waitForFunction(() => app.workspace.getActiveFile()?.path === 'Tasks/TASK-1.md');
+  await page.locator('.workspace-leaf.mod-active .cm-content').filter({ hasText: '設計をレビューする' }).waitFor();
+  await screenshot('detail-note');
   assert.ok(!(await source()).split('\n').find(l => l.includes('TASK-1')).includes('[created::'));
   await page.evaluate(async () => {
     for (const leaf of app.workspace.getLeavesOfType('markdown')) if (leaf.view.file?.path === 'Tasks/TASK-1.md') leaf.detach();
@@ -151,8 +158,12 @@ try {
   await page.evaluate(async () => {
     const view = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === 'Inbox.md').view;
     await view.setState({ ...view.getState(), source: false }, {});
-    await app.plugins.disablePlugin('task-inbox-md');
   });
+  await page.locator('[data-taskinbox-id="TASK-2"]').click({ button: 'right' });
+  await page.getByText('期限を設定…', { exact: true }).click();
+  await page.getByLabel('期限の日付').waitFor();
+  await page.evaluate(() => app.plugins.disablePlugin('task-inbox-md'));
+  assert.equal(await page.getByLabel('期限の日付').count(), 0, 'Plugin unload must close task dialogs');
   assert.equal(await page.locator('.taskinbox-panel').count(), 0); assert.equal(await source(), stable);
   await page.evaluate(() => app.plugins.enablePlugin('task-inbox-md'));
   await page.locator('.taskinbox-panel').waitFor();
@@ -170,6 +181,7 @@ try {
   });
   await waitSource('TASK-1001 通常のチェックリスト');
   console.log('PASS: Ribbon tab reuse, Create Task and Assign Task ID across Vault IDs');
+  assert.deepEqual(runtimeErrors, [], 'Unexpected renderer/console errors');
 } catch (error) {
   console.error(launchLog);
   for (const page of browser?.contexts()[0]?.pages() ?? []) await page.screenshot({ path: 'test-results/failure.png' }).catch(() => {});

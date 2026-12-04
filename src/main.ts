@@ -1,4 +1,4 @@
-import { Plugin, MarkdownView, Notice, TFile, TFolder, editorInfoField } from 'obsidian';
+import { Plugin, MarkdownView, Modal, Notice, TFile, TFolder, editorInfoField } from 'obsidian';
 import { Transaction } from '@codemirror/state';
 import { isolateHistory } from '@codemirror/commands';
 import type { Editor, MarkdownFileInfo, Menu } from 'obsidian';
@@ -29,6 +29,7 @@ export default class TaskInboxPlugin extends Plugin {
   private invalidJournal: unknown;
   private disposed = false;
   private cacheRevision = new Map<string, number>();
+  private dialogs = new Set<Modal>();
 
   async onload() {
     const data = await this.loadData() as { settings?: Partial<Settings>; journal?: unknown } | null;
@@ -104,7 +105,13 @@ export default class TaskInboxPlugin extends Plugin {
       if (this.records.length) new Notice('TaskInbox.md: 未完了の移動記録があります。起動時の自動削除は行いません。Validate TasksとArchive Completedで確認できます。', 12000);
     }));
   }
-  onunload() { this.disposed = true; this.views.clear(); }
+  onunload() { this.disposed = true; for (const dialog of this.dialogs) dialog.close(); this.dialogs.clear(); this.views.clear(); }
+  private openDialog(dialog: Modal) {
+    this.dialogs.add(dialog);
+    const close = dialog.onClose.bind(dialog);
+    dialog.onClose = () => { this.dialogs.delete(dialog); close(); };
+    dialog.open();
+  }
   count(path: string, counter: Counter) { const stats = this.stats[path] ??= {}; stats[counter] = (stats[counter] ?? 0) + 1; }
   configurationError(): string {
     try { validatePaths(this.settings.inboxPath, this.settings.tasksDirectory, this.settings.archivePath); return ''; }
@@ -130,7 +137,7 @@ export default class TaskInboxPlugin extends Plugin {
   }
   document(editor: Editor, info: MarkdownFileInfo): TaskDocument {
     const path = info.file?.path; if (!path) throw new Error('ファイルが開かれていません');
-    const check = () => { if (info.file?.path !== path || !this.managed(path)) throw new Error('対象ファイルが切り替わりました'); };
+    const check = () => { if (this.disposed || info.file?.path !== path || !this.managed(path)) throw new Error('対象ファイルまたはプラグインが切り替わりました'); };
     return { path, read: () => { check(); return editor.getValue(); }, change: changes => {
       check(); if (!changes.length) return;
       const scroll = editor.getScrollInfo();
@@ -203,7 +210,7 @@ export default class TaskInboxPlugin extends Plugin {
       const snapshot = expected ?? await this.service.capture(doc, id), task = parseTasks(doc.read()).find(t => t.id === id);
       if (!task || task.raw !== snapshot.raw) throw new Error('操作開始後にタスクが変更されました');
       const metadata = snapshot.detail?.metadata ?? task.metadata;
-      const restore = () => { const view = this.app.workspace.getLeavesOfType('markdown').map(l => l.view as MarkdownView).find(v => v.file?.path === doc.path); view?.editor.focus(); };
+      const restore = () => { if (this.disposed) return; const view = this.app.workspace.getLeavesOfType('markdown').map(l => l.view as MarkdownView).find(v => v.file?.path === doc.path); view?.editor.focus(); };
       if (action === 'open') {
         const path = await this.service.open(snapshot); await this.rebuildIndex();
         const file = this.app.vault.getFileByPath(path); if (!file) throw new Error('詳細ノートが見つかりません');
@@ -211,9 +218,9 @@ export default class TaskInboxPlugin extends Plugin {
         if (existing) await this.app.workspace.revealLeaf(existing); else await this.app.workspace.getLeaf('tab').openFile(file);
       } else if (action === 'flag') await this.service.edit(snapshot, { flagged: metadata.flagged ? undefined : true });
       else if (action === 'clear-due') await this.service.edit(snapshot, { due: undefined });
-      else if (action === 'due') new DueModal(this.app, metadata.due, date => this.run(() => this.service.edit(snapshot, { due: date })), restore).open();
-      else if (action === 'labels') new LabelsModal(this.app, metadata.labels ?? [], this.settings.labels, labels => this.run(() => this.service.edit(snapshot, { labels: labels.length ? labels : undefined })), restore).open();
-      else if (action === 'status') new StatusModal(this.app, state => this.run(() => this.service.setStatus(snapshot, state))).open();
+      else if (action === 'due') this.openDialog(new DueModal(this.app, metadata.due, date => this.run(() => this.service.edit(snapshot, { due: date })), restore));
+      else if (action === 'labels') this.openDialog(new LabelsModal(this.app, metadata.labels ?? [], this.settings.labels, labels => this.run(() => this.service.edit(snapshot, { labels: labels.length ? labels : undefined })), restore));
+      else if (action === 'status') this.openDialog(new StatusModal(this.app, state => this.run(() => this.service.setStatus(snapshot, state))));
       else await this.service.setStatus(snapshot, action === 'cycle' ? nextStatus(task.status!) : action);
     });
   }
