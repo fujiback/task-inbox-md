@@ -1,1 +1,9 @@
 node_modules/
+.tools/
+.cache/
+.test-vault/
+.test-vault-*/
+dist/
+main.js
+*.js.map
+test-results/

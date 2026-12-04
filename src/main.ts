@@ -1,0 +1,285 @@
+import { Plugin, MarkdownView, Modal, Notice, TFile, TFolder, editorInfoField } from 'obsidian';
+import { Transaction } from '@codemirror/state';
+import { isolateHistory } from '@codemirror/commands';
+import type { Editor, MarkdownFileInfo, Menu } from 'obsidian';
+import type { EditorView } from '@codemirror/view';
+import { createTaskExtension, refreshEffect } from './editor.ts';
+import { defaults, TaskInboxSettings, validColor } from './settings.ts';
+import type { Settings, Label } from './settings.ts';
+import { DueModal, LabelsModal, StatusModal } from './dialogs.ts';
+import { TaskService, nameId } from './core/service.ts';
+import type { Detail, Journal, Snapshot, TaskDocument, TaskIO } from './core/service.ts';
+import { frontmatter } from './core/frontmatter.ts';
+import { assignIdChange, nextId, nextStatus, parseTasks, validatePaths } from './core/tasks.ts';
+import type { Task, Status } from './core/tasks.ts';
+
+type Action = 'open' | 'cycle' | 'flag' | 'labels' | 'due' | 'clear-due' | 'status' | Status;
+type Counter = 'taskParse' | 'metadataIO' | 'widgetCreate' | 'panelCreate';
+
+export default class TaskInboxPlugin extends Plugin {
+  settings: Settings = structuredClone(defaults);
+  service!: TaskService;
+  views = new Set<EditorView>();
+  stats: Record<string, Partial<Record<Counter, number>>> = {};
+  contextTarget?: { editor: Editor; path: string; id: string; time: number };
+  private index = new Map<string, Detail[]>();
+  private cache = new Map<string, Detail>();
+  private saveQueue: Promise<void> = Promise.resolve();
+  private records: Journal[] = [];
+  private invalidJournal: unknown;
+  private disposed = false;
+  private cacheRevision = new Map<string, number>();
+  private dialogs = new Set<Modal>();
+
+  async onload() {
+    const data = await this.loadData() as { settings?: Partial<Settings>; journal?: unknown } | null;
+    const stored = data?.settings ?? {};
+    for (const key of ['inboxPath', 'tasksDirectory', 'archivePath'] as const) if (typeof stored[key] === 'string') this.settings[key] = stored[key];
+    for (const key of ['enabled', 'showElapsed', 'showDue', 'hideInlineMetadata', 'showCompletedMetadata'] as const) if (typeof stored[key] === 'boolean') this.settings[key] = stored[key];
+    this.settings.labels = Object.create(null) as Record<string, Label>;
+    for (const [id, label] of Object.entries(stored.labels ?? {})) {
+      if (/^[a-zA-Z0-9_-]+$/.test(id) && label && typeof label.name === 'string' && typeof label.color === 'string' && validColor(label.color)) this.settings.labels[id] = label;
+    }
+    if (data?.journal !== undefined) {
+      if (Array.isArray(data.journal) && data.journal.every(r => r && ['operation', 'source', 'destination', 'id', 'block', 'afterHash'].every(k => typeof r[k] === 'string') && ['prepared', 'copied', 'deleting'].includes(r.phase))) this.records = data.journal;
+      else { this.invalidJournal = data.journal; new Notice('TaskInbox.md: 復旧記録が不正です。data.jsonのjournalを確認してください。Archive Completedは停止します。', 0); }
+    }
+    const io: TaskIO = {
+      read: async path => { this.count(path, 'metadataIO'); const file = this.app.vault.getFileByPath(path); return file ? this.app.vault.read(file) : null; },
+      list: directory => this.app.vault.getMarkdownFiles().filter(f => f.path.startsWith(`${directory}/`)).map(f => f.path),
+      isOpen: path => this.app.workspace.getLeavesOfType('markdown').some(l => (l.view as MarkdownView).file?.path === path),
+      create: async (path, text) => { await this.ensureFolders(path); await this.app.vault.create(path, text); },
+      process: async (path, update) => {
+        const file = this.app.vault.getFileByPath(path); if (!file) throw new Error(`${path} が見つかりません`);
+        return this.app.vault.process(file, update);
+      },
+      saveJournal: async records => {
+        if (this.invalidJournal !== undefined) throw new Error('不正な復旧記録を先に確認してください');
+        this.records = structuredClone(records); await this.persist();
+      },
+      notice: message => { new Notice(`TaskInbox.md: ${message}`, 12000); },
+    };
+    this.service = new TaskService(io, { ...this.settings }, this.records);
+    this.service.onBusy = () => this.refresh();
+    this.addSettingTab(new TaskInboxSettings(this.app, this));
+    this.addRibbonIcon('inbox', 'Open Inbox', () => this.run(() => this.openInbox()));
+    this.addCommand({ id: 'open-inbox', name: 'Open Inbox', callback: () => this.run(() => this.openInbox()) });
+    this.addCommand({ id: 'create-task', name: 'Create Task', callback: () => this.run(() => this.createTask()) });
+    this.addCommand({ id: 'assign-task-id', name: 'Assign Task ID', editorCheckCallback: (checking, editor, info) => {
+      if (!this.managed(info.file?.path)) return false;
+      if (!checking) this.run(() => this.assignTaskId(editor, info)); return true;
+    } });
+    this.addCommand({ id: 'toggle-decorations', name: 'Toggle Decorations', callback: () => { this.settings.enabled = !this.settings.enabled; this.run(() => this.saveSettings()); } });
+    this.addCommand({ id: 'validate-tasks', name: 'Validate Tasks', callback: () => this.run(() => this.validateTasks()) });
+    const actions: [string, string, Action][] = [
+      ['open-task', 'Open Task / Materialize Task', 'open'], ['set-status', 'Set Task Status', 'status'],
+      ['toggle-flag', 'Toggle Flag', 'flag'], ['set-labels', 'Set Labels', 'labels'],
+      ['set-due-date', 'Set Due Date', 'due'], ['clear-due-date', 'Clear Due Date', 'clear-due'],
+    ];
+    for (const status of ['TODO', 'WIP', 'DONE', 'CANCELLED'] as const) actions.push([`status-${status.toLowerCase()}`, `Set Task Status: ${status}`, status]);
+    for (const [id, name, action] of actions) this.addCommand({ id, name, editorCheckCallback: (checking, editor, info) => {
+      if (!this.managed(info.file?.path)) return false;
+      const task = this.taskAt(editor); if (!task) return false;
+      if (!checking) this.act(this.document(editor, info), task.id, action); return true;
+    } });
+    this.addCommand({ id: 'archive-completed', name: 'Archive Completed', editorCheckCallback: (checking, editor, info) => {
+      if (!this.managed(info.file?.path)) return false;
+      if (!checking) this.run(async () => { this.reportArchive(await this.service.archive(this.document(editor, info))); }); return true;
+    } });
+    this.registerEditorExtension(createTaskExtension(this));
+    this.registerEvent(this.app.workspace.on('editor-menu', (menu, editor, info) => this.addMenu(menu, editor, info)));
+    this.registerEvent(this.app.workspace.on('file-open', () => this.refresh()));
+    this.registerEvent(this.app.workspace.on('editor-change', (editor, info) => {
+      if (info.file?.path.startsWith(`${this.settings.tasksDirectory}/`)) this.cacheText(info.file.path, editor.getValue());
+    }));
+    const changed = (file: TFile) => { if (file.path.startsWith(`${this.settings.tasksDirectory}/`)) this.run(() => this.cacheFile(file)); };
+    this.registerEvent(this.app.vault.on('create', file => { if (file instanceof TFile) changed(file); }));
+    this.registerEvent(this.app.vault.on('modify', file => { if (file instanceof TFile) changed(file); }));
+    this.registerEvent(this.app.vault.on('delete', file => { this.cache.delete(file.path); this.reindex(); }));
+    this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
+      this.cache.delete(oldPath); this.reindex(); if (file instanceof TFile) changed(file); this.refresh();
+    }));
+    this.registerInterval(window.setInterval(() => this.refresh(), 1000));
+    this.app.workspace.onLayoutReady(() => this.run(async () => {
+      await this.rebuildIndex();
+      if (this.records.length) new Notice('TaskInbox.md: 未完了の移動記録があります。起動時の自動削除は行いません。Validate TasksとArchive Completedで確認できます。', 12000);
+    }));
+  }
+  onunload() { this.disposed = true; for (const dialog of this.dialogs) dialog.close(); this.dialogs.clear(); this.views.clear(); }
+  private openDialog(dialog: Modal) {
+    this.dialogs.add(dialog);
+    const close = dialog.onClose.bind(dialog);
+    dialog.onClose = () => { this.dialogs.delete(dialog); close(); };
+    dialog.open();
+  }
+  count(path: string, counter: Counter) { const stats = this.stats[path] ??= {}; stats[counter] = (stats[counter] ?? 0) + 1; }
+  configurationError(): string {
+    try { validatePaths(this.settings.inboxPath, this.settings.tasksDirectory, this.settings.archivePath); return ''; }
+    catch (error) { return String(error); }
+  }
+  managed(path?: string): boolean { return Boolean(path && !this.configurationError() && path === this.settings.inboxPath); }
+  run(work: () => Promise<unknown>) {
+    void work().catch(error => { console.error('TaskInbox.md', error); new Notice(`TaskInbox.md: ${error instanceof Error ? error.message : String(error)}`, 12000); }).finally(() => this.refresh());
+  }
+  refresh() { if (!this.disposed) for (const view of this.views) view.dispatch({ effects: refreshEffect.of(null) }); }
+  private persist() {
+    const state = structuredClone({ settings: this.settings, journal: this.invalidJournal ?? this.records });
+    const operation = this.saveQueue.catch(() => {}).then(() => this.saveData(state));
+    this.saveQueue = operation; return operation;
+  }
+  async saveSettings() {
+    const previous = this.service.paths.tasksDirectory;
+    if (!this.configurationError()) Object.assign(this.settings, validatePaths(this.settings.inboxPath, this.settings.tasksDirectory, this.settings.archivePath));
+    this.service.paths = { inboxPath: this.settings.inboxPath, tasksDirectory: this.settings.tasksDirectory, archivePath: this.settings.archivePath };
+    await this.persist();
+    if (previous !== this.settings.tasksDirectory) await this.rebuildIndex();
+    this.refresh();
+  }
+  document(editor: Editor, info: MarkdownFileInfo): TaskDocument {
+    const path = info.file?.path; if (!path) throw new Error('ファイルが開かれていません');
+    const check = () => { if (this.disposed || info.file?.path !== path || !this.managed(path)) throw new Error('対象ファイルまたはプラグインが切り替わりました'); };
+    return { path, read: () => { check(); return editor.getValue(); }, change: changes => {
+      check(); if (!changes.length) return;
+      const scroll = editor.getScrollInfo();
+      const view = [...this.views].find(v => v.state.field(editorInfoField, false)?.editor === editor);
+      if (!view) throw new Error('対象エディタへの接続が失われました');
+      // Public CM annotation keeps a task operation separate from adjacent typing/line moves.
+      view.dispatch({ changes: changes.map(c => ({ from: c.from, to: c.to, insert: c.text })),
+        annotations: [Transaction.userEvent.of('input.taskinbox'), isolateHistory.of('full')] });
+      editor.scrollTo(scroll.left, scroll.top);
+    } };
+  }
+  private taskAt(editor: Editor): Task | undefined {
+    const offset = editor.posToOffset(editor.getCursor());
+    return parseTasks(editor.getValue()).find(t => offset >= t.from && offset <= t.to);
+  }
+  private async ensureFolders(path: string) {
+    const parts = path.split('/').slice(0, -1);
+    for (let i = 1; i <= parts.length; i++) {
+      const directory = parts.slice(0, i).join('/'), existing = this.app.vault.getAbstractFileByPath(directory);
+      if (existing && !(existing instanceof TFolder)) throw new Error(`${directory} はフォルダではありません`);
+      if (!existing) { try { await this.app.vault.createFolder(directory); } catch (error) { if (!(this.app.vault.getAbstractFileByPath(directory) instanceof TFolder)) throw error; } }
+    }
+  }
+  async openInbox(): Promise<MarkdownView> {
+    const error = this.configurationError(); if (error) throw new Error(error);
+    let file = this.app.vault.getFileByPath(this.settings.inboxPath);
+    if (!file) { await this.ensureFolders(this.settings.inboxPath); file = await this.app.vault.create(this.settings.inboxPath, '# Inbox\n'); }
+    const existing = this.app.workspace.getLeavesOfType('markdown').find(l => (l.view as MarkdownView).file?.path === file!.path);
+    const leaf = existing ?? this.app.workspace.getLeaf('tab');
+    if (existing) await this.app.workspace.revealLeaf(existing); else await leaf.openFile(file, { state: { mode: 'source' } });
+    return leaf.view as MarkdownView;
+  }
+  private async allIds() {
+    const ids: string[] = [], diagnostics: string[] = [], occurrences = new Map<string, string[]>();
+    for (const file of this.app.vault.getMarkdownFiles()) {
+      const editors = this.app.workspace.getLeavesOfType('markdown').map(l => l.view as MarkdownView).filter(v => v.file?.path === file.path);
+      const text = editors[0]?.editor.getValue() ?? await this.app.vault.read(file);
+      if (editors.some(v => v.editor.getValue() !== text)) diagnostics.push(`${file.path}: ペイン間の内容が一致しません`);
+      for (const task of parseTasks(text)) {
+        ids.push(task.id); const places = occurrences.get(task.id) ?? []; places.push(file.path); occurrences.set(task.id, places);
+        diagnostics.push(...this.metadata(task).diagnostics.map(d => `${file.path} ${task.id}: ${d}`));
+        const metadata = this.metadata(task).metadata;
+        if ((task.status === 'WIP' && !metadata.started) || (task.status !== 'DONE' && metadata.completed) || (task.status !== 'CANCELLED' && metadata.cancelled)) diagnostics.push(`${file.path} ${task.id}: 状態と日時の不整合`);
+      }
+      const id = frontmatter(text).id; if (id && /^TASK-\d+$/.test(id)) ids.push(id);
+      const filename = nameId(file.path); if (filename) ids.push(filename);
+    }
+    for (const [id, files] of occurrences) if (files.length > 1) diagnostics.push(`${id}: 一覧ID重複 (${files.join(', ')})`);
+    return { ids, diagnostics };
+  }
+  async createTask() {
+    await this.service.exclusive(async () => {
+      const view = await this.openInbox(), id = nextId((await this.allIds()).ids);
+      const doc = this.document(view.editor, view), text = doc.read(), eol = text.includes('\r\n') ? '\r\n' : '\n';
+      const separator = text && !text.endsWith('\n') ? eol : '';
+      doc.change([{ from: text.length, to: text.length, text: `${separator}- [ ] ${id}  [created:: ${new Date().toISOString()}]${eol}` }]);
+      view.editor.setCursor(view.editor.offsetToPos(text.length + separator.length + `- [ ] ${id} `.length)); view.editor.focus();
+    });
+  }
+  private async assignTaskId(editor: Editor, info: MarkdownFileInfo) {
+    await this.service.exclusive(async () => {
+      const doc = this.document(editor, info), before = doc.read(), offset = editor.posToOffset(editor.getCursor());
+      const id = nextId((await this.allIds()).ids);
+      if (doc.read() !== before) throw new Error('採番中に文書が変更されました。再実行してください');
+      doc.change([assignIdChange(before, offset, id, new Date().toISOString())]);
+    });
+  }
+  act(doc: TaskDocument, id: string, action: Action, expected?: Snapshot) {
+    this.run(async () => {
+      const snapshot = expected ?? await this.service.capture(doc, id), task = parseTasks(doc.read()).find(t => t.id === id);
+      if (!task || task.raw !== snapshot.raw) throw new Error('操作開始後にタスクが変更されました');
+      const metadata = snapshot.detail?.metadata ?? task.metadata;
+      const restore = () => { if (this.disposed) return; const view = this.app.workspace.getLeavesOfType('markdown').map(l => l.view as MarkdownView).find(v => v.file?.path === doc.path); view?.editor.focus(); };
+      if (action === 'open') {
+        const path = await this.service.open(snapshot); await this.rebuildIndex();
+        const file = this.app.vault.getFileByPath(path); if (!file) throw new Error('詳細ノートが見つかりません');
+        const existing = this.app.workspace.getLeavesOfType('markdown').find(l => (l.view as MarkdownView).file?.path === path);
+        if (existing) await this.app.workspace.revealLeaf(existing); else await this.app.workspace.getLeaf('tab').openFile(file);
+      } else if (action === 'flag') await this.service.edit(snapshot, { flagged: metadata.flagged ? undefined : true });
+      else if (action === 'clear-due') await this.service.edit(snapshot, { due: undefined });
+      else if (action === 'due') this.openDialog(new DueModal(this.app, metadata.due, date => this.run(() => this.service.edit(snapshot, { due: date })), restore));
+      else if (action === 'labels') this.openDialog(new LabelsModal(this.app, metadata.labels ?? [], this.settings.labels, labels => this.run(() => this.service.edit(snapshot, { labels: labels.length ? labels : undefined })), restore));
+      else if (action === 'status') this.openDialog(new StatusModal(this.app, state => this.run(() => this.service.setStatus(snapshot, state))));
+      else await this.service.setStatus(snapshot, action === 'cycle' ? nextStatus(task.status!) : action);
+    });
+  }
+  private addMenu(menu: Menu, editor: Editor, info: MarkdownFileInfo) {
+    if (!this.managed(info.file?.path)) return;
+    const pointer = this.contextTarget;
+    const task = pointer && pointer.editor === editor && pointer.path === info.file?.path && Date.now() - pointer.time < 1000
+      ? parseTasks(editor.getValue()).find(t => t.id === pointer.id) : this.taskAt(editor);
+    if (!task) return;
+    const doc = this.document(editor, info), metadata = this.metadata(task).metadata;
+    const details = this.index.get(task.id) ?? [];
+    const snapshot: Snapshot = { doc, id: task.id, raw: task.raw, directory: this.settings.tasksDirectory,
+      detail: details.length === 1 ? details[0] : undefined };
+    menu.addSeparator();
+    for (const [title, icon, action] of [
+      [metadata.flagged ? 'フラグを解除' : 'フラグを設定', 'flag', 'flag'], ['ラベルを設定…', 'tags', 'labels'],
+      ['期限を設定…', 'calendar', 'due'], ['期限を解除', 'calendar-x', 'clear-due'],
+      ['状態を設定…', 'circle-check', 'status'], ['詳細を開く', 'file-text', 'open'],
+    ] as const) menu.addItem(item => item.setTitle(title).setIcon(icon).onClick(() => this.act(doc, task.id, action, snapshot)));
+  }
+  metadata(task: Task) {
+    const details = this.index.get(task.id) ?? [], diagnostics = [...task.diagnostics];
+    if (details.length > 1) diagnostics.push('詳細ノートのID重複');
+    const detail = details.length === 1 ? details[0] : undefined;
+    if (detail) { diagnostics.push(...detail.diagnostics); if (task.fields.length) diagnostics.push('インラインとFrontmatterの重複・競合'); }
+    return { metadata: detail?.metadata ?? task.metadata, diagnostics };
+  }
+  private cacheText(path: string, text: string) {
+    const data = frontmatter(text), filename = nameId(path);
+    if (filename && filename !== data.id) { data.invalid = true; data.diagnostics.push('ファイル名とFrontmatterのidが矛盾'); }
+    this.cache.set(path, { path, text, ...data }); this.reindex();
+  }
+  private async cacheFile(file: TFile) {
+    const revision = (this.cacheRevision.get(file.path) ?? 0) + 1; this.cacheRevision.set(file.path, revision);
+    const text = await this.app.vault.read(file);
+    if (this.cacheRevision.get(file.path) === revision && this.app.vault.getFileByPath(file.path)) this.cacheText(file.path, text);
+  }
+  private reindex() {
+    this.index.clear();
+    for (const detail of this.cache.values()) for (const id of new Set([nameId(detail.path), frontmatter(detail.text).id])) {
+      if (id && /^TASK-\d+$/.test(id)) { const matches = this.index.get(id) ?? []; matches.push(detail); this.index.set(id, matches); }
+    }
+    this.refresh();
+  }
+  private async rebuildIndex() {
+    this.cache.clear();
+    for (const file of this.app.vault.getMarkdownFiles().filter(f => f.path.startsWith(`${this.settings.tasksDirectory}/`))) await this.cacheFile(file);
+    this.reindex();
+  }
+  private async validateTasks() {
+    await this.rebuildIndex(); const { diagnostics } = await this.allIds();
+    for (const [id, details] of this.index) {
+      if (details.length > 1) diagnostics.push(`${id}: 詳細ノート重複`);
+      diagnostics.push(...details.flatMap(d => d.diagnostics.map(message => `${d.path}: ${message}`)));
+    }
+    if (this.records.length) diagnostics.push(`未完了の移動記録: ${this.records.map(r => r.id).join(', ')}`);
+    new Notice(diagnostics.length ? `TaskInbox.md:\n${diagnostics.join('\n')}` : 'TaskInbox.md: タスクの問題は見つかりませんでした', diagnostics.length ? 0 : 5000);
+  }
+  reportArchive(result: { moved: number; skipped: string[] }) {
+    new Notice(`Archive Completed: ${result.moved}件移動${result.skipped.length ? `、${result.skipped.length}件スキップ\n${result.skipped.join('\n')}` : ''}`, 10000);
+  }
+}

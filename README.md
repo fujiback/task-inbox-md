@@ -1,11 +1,100 @@
-# task-inbox-md
+# TaskInbox.md
 
-Org-modeに着想を得た、Markdownを中心とするタスク管理プロジェクト。
-現在は開発ルールとCIの初期構成を整備している段階です。
+**Org-mode inspired, Markdown-native task management.**
 
-開発を始めるときは[開発フロー](CONTRIBUTING.md)を参照してください。
-エージェント向けの入口は[AGENTS.md](AGENTS.md)です。
+標準Markdownを直接編集しながら使う、Obsidianデスクトップ用プラグインです。
+行順が優先順位、見出しがグループです。専用ビューやコードブロックは不要です。
 
-開発IntentはOpenSpecで計画・追跡し、現行仕様と完了したChangeをGitで共有します。
-Codexでの初期セットアップと利用方法は[OpenSpec運用](docs/development/openspec.md)を
-参照してください。
+## 導入
+
+Node.js 24とnpmを用意し、このリポジトリで実行します。
+
+```sh
+npm ci
+npm run build
+```
+
+`dist/task-inbox-md/` に生成される `main.js`、`manifest.json`、`styles.css` と
+第三者ライセンスを、Vaultの `.obsidian/plugins/task-inbox-md/` に配置します。
+Obsidianのコミュニティプラグイン設定でTaskInbox.mdを有効にしてください。
+設定でInbox、Tasks、Doneのパスを変更できます。
+
+まず試す場合は `npm run prepare:test-vault` が出力する `.test-vault-*/` をVaultとして開きます。
+このコマンドとE2Eテストは実行ごとに新しい専用Vaultを作り、以前の結果を残します。原稿は
+[examples/vault](examples/vault)にあり、既存の利用者Vaultへは自動導入しません。
+
+## 使い方
+
+1. 左RibbonのInboxアイコンか **Open Inbox** で通常のMarkdownエディタを開きます。
+2. **Create Task** でInbox末尾にIDとcreatedを持つ行を追加し、タイトルを入力します。
+   既存のチェックリストには **Assign Task ID** を使います。
+3. チェックボックスをクリックするとTODO → WIP → DONE → TODOと変わります。
+   WIPは左半分のアンバーです。キャンセルは **Set Task Status** で指定します。
+4. 行末のフラグ、または右クリックからフラグ・ラベル・期限を編集します。
+   期限はカレンダーで選び、確定するまで保存されません。
+5. IDをCtrl/Cmdクリック、または **Open Task / Materialize Task** で詳細を開きます。
+   初回だけ `Tasks/TASK-番号.md` を生成し、既知の属性をFrontmatterへ移します。
+6. **Archive Completed** で完了した最上位タスクをDoneへ移します。
+   未完了の子や曖昧な継続行がある親は残り、理由が通知されます。
+
+通常のクリックではIDやタイトルを編集できます。属性を含む行にカーソルや選択が
+入るとインライン属性が見えます。装飾は既定のInboxのLive Previewだけです。
+Source Modeとプラグイン無効化後は元のMarkdownをそのまま編集できます。
+標準のホットキー設定から各コマンドにキーを割り当てられます。
+
+## 保存形式
+
+```markdown
+- [ ] TASK-1 設計レビュー [created:: 2026-12-01] [due:2026-12-22]
+- [/] TASK-2 技術調査 [started:: 2026-12-03T10:00:00+09:00]
+- [x] TASK-3 完了した作業 [flagged:: true] [labels:: design, review]
+- [-] TASK-4 中止した作業
+```
+
+期限の正規形式は `[due:YYYY-MM-DD]` で、旧 `[due:: ...]` と日時形式も読めます。
+日付のみの期限はローカル日付で扱い、当日中は超過としません。
+ラベルの表示名と色は設定で管理し、タスクにはIDだけを保存します。
+未知のラベルや属性は消去しません。詳細ノートがある場合はFrontmatterを参照します。
+状態記号、行順、一覧タイトルの正本は引き続き一覧Markdownです。
+
+日時はプラグインによる明示操作だけで記録します。直接状態記号を書き換えても
+表示は追従しますが、日時は推定しません。**Validate Tasks** で重複や不正値、
+状態と日時の不整合を確認できます。
+
+## データ保護と復旧
+
+詳細ノートとDoneを更新するときは、そのファイルをすべてのペインで閉じてください。
+編集中バッファを安全に保存確認できない場合は、変更を中止して通知します。
+インラインと外部属性が重複・競合していれば、表示上は外部を参照し、GUI更新は拒否します。
+比較して残す値を決めてから、テキストで重複を解消してください。
+
+Archive CompletedはDoneへの保存を確認してから元のブロックを削除します。
+削除失敗はプラグインの `data.json` のjournalへ残り、確認済みのコピーなら再追記せず
+再試行できます。コピーの成否や削除の成否が不明な記録は自動削除の根拠にしません。
+両文書を比較し、保持する内容を判断して手動で整理してください。
+復旧が済むまで `data.json` を消さず、必要ならVaultと一緒に控えを残してください。
+
+通常のUndoはInboxだけを戻し、外部ノートやDoneまで巻き戻しません。
+Undoで戻ったタスク、由来不明の同じID、異なる内容のコピーは勝手に削除しません。
+複数端末での同時採番、同期との完全な原子性、クロスファイルUndoは保証しません。
+不正な属性は表示・操作を壊さず保持し、テキストで修正できます。
+
+## 開発と検証
+
+```sh
+npm run typecheck
+npm test
+npm run test:models
+npm run test:mbt
+npm run build
+npm run test:e2e
+```
+
+Quintで状態遷移とArchive Completedの失敗・再実行を設計し、生成したITFトレースを
+TypeScriptの実処理へ再生します。[モデル検証](docs/model-testing.md)を参照してください。
+E2EはWindowsのインストール済みObsidianと専用プロファイルを使用します。
+別の場所にある場合は環境変数 `OBSIDIAN_EXECUTABLE` でexeを指定します。
+実施済みと未確認の範囲は[検証記録](docs/verification.md)に記載しています。
+
+[開発フロー](CONTRIBUTING.md)、[OpenSpec運用](docs/development/openspec.md)、
+[CI運用](docs/development/ci.md)、[構成と判断](docs/architecture_description.md)も参照してください。
