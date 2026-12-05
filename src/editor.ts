@@ -291,6 +291,12 @@ export function createTaskExtension(plugin: TaskInboxPlugin, inline?: InlineDeta
       const incoming = Annotation.define<boolean>();
       const crossing = EditorView.domEventHandlers({
         keydown(event, child) {
+          if (event.key === 'Backspace' && !child.state.doc.length && !event.shiftKey && !event.altKey
+            && !event.ctrlKey && !event.metaKey && !event.isComposing && event.keyCode !== 229 && !child.compositionStarted) {
+            event.preventDefault();
+            leave();
+            return true;
+          }
           if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return false;
           const down = event.key === 'ArrowDown', selection = child.state.selection;
           if (!leavesDetail(selection.ranges.length, selection.main.empty, visualEdge(child, down),
@@ -374,7 +380,8 @@ export function createTaskExtension(plugin: TaskInboxPlugin, inline?: InlineDeta
           if (!task.status) continue;
           const previous = state.opened.get(task.id);
           const resolved = plugin.existingInlineDetail(this.view, task.id);
-          if (!showDetail(Boolean(resolved), state.closed.has(task.id), counts.get(task.id) === 1, Boolean(previous?.draft.dirty))) continue;
+          if (!showDetail(Boolean(resolved), state.closed.has(task.id), counts.get(task.id) === 1,
+            Boolean(previous?.draft.dirty), Boolean(resolved?.draft.body.length), Boolean(previous))) continue;
           if (resolved) opened.set(task.id, previous?.path === resolved.path && previous.draft === resolved.draft
             ? previous : { ...resolved, id: task.id, inboxPath: model.path });
           else if (previous?.draft.dirty) opened.set(task.id, previous);
