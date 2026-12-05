@@ -57,6 +57,13 @@ try {
   });
   await page.locator('.taskinbox-panel').waitFor();
   await page.locator('.taskinbox-id').first().waitFor();
+  const spacing = await page.evaluate(() => {
+    const checkbox = document.querySelector('.taskinbox-checkbox[data-task-id="TASK-1"]');
+    const id = document.querySelector('[data-taskinbox-id="TASK-1"]');
+    return { gap: id.getBoundingClientRect().left - checkbox.getBoundingClientRect().right,
+      fontSize: parseFloat(getComputedStyle(checkbox).fontSize) };
+  });
+  assert.ok(spacing.gap >= spacing.fontSize * 0.45, `Checkbox and ID gap is too small: ${spacing.gap}px`);
   await page.getByRole('button', { name: 'TaskInbox.mdの設定を開く' }).click();
   await page.getByText('Inbox file', { exact: true }).waitFor();
   await page.keyboard.press('Escape');
