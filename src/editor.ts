@@ -176,7 +176,11 @@ export function createTaskExtension(plugin: TaskInboxPlugin): Extension {
     const counts = document.createElement('span'); counts.setAttribute('aria-live', 'polite');
     const button = document.createElement('button'); button.type = 'button'; button.className = 'taskinbox-archive';
     const click = () => plugin.run(async () => { const result = await plugin.service.archive(source(view)); plugin.reportArchive(result); });
-    button.addEventListener('click', click); dom.append(counts, button);
+    const settings = document.createElement('button'); settings.type = 'button';
+    settings.textContent = '設定'; settings.setAttribute('aria-label', 'TaskInbox.mdの設定を開く');
+    const openSettings = () => plugin.openSettings();
+    settings.addEventListener('click', openSettings);
+    button.addEventListener('click', click); dom.append(counts, button, settings);
     const update = () => {
       const model = view.state.field(parsed);
       counts.textContent = (['TODO', 'WIP', 'DONE'] as const).map(s => `${s} ${model.tasks.filter(t => t.status === s).length}`).join(' · ');
@@ -184,7 +188,7 @@ export function createTaskExtension(plugin: TaskInboxPlugin): Extension {
       button.disabled = !model.candidates || plugin.service.busy || Boolean(plugin.configurationError());
       button.title = model.skipped.join('\n') || '完了タスクをDoneへ移動';
     };
-    update(); return { dom, top: true, update, destroy: () => button.removeEventListener('click', click) };
+    update(); return { dom, top: true, update, destroy: () => { button.removeEventListener('click', click); settings.removeEventListener('click', openSettings); } };
   };
   const events = EditorView.domEventHandlers({
     mousedown(event, view) {
