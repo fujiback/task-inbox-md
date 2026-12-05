@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.0 - 2026-12-05
+
+- IDの重複確認は設定されたInbox、Tasks、Doneに限定し、管理対象外のノートは確認しません。
+- fix: scope task processing to managed notes (#29)
+- docs: refine README screenshot (#28)
+- docs: show TaskInbox in README (#27)
+
 ## 0.3.5 - 2026-12-05
 
 - fix: hide empty inline details until opened (#25)
