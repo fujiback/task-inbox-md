@@ -1,5 +1,5 @@
 import { editorInfoField, editorLivePreviewField } from 'obsidian';
-import { EditorSelection, Prec, StateEffect, StateField, Transaction } from '@codemirror/state';
+import { Annotation, EditorSelection, Prec, StateEffect, StateField, Transaction } from '@codemirror/state';
 import { defaultKeymap, history, historyKeymap, isolateHistory } from '@codemirror/commands';
 import type { EditorState, Extension, Range } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType, keymap, placeholder, showPanel } from '@codemirror/view';
@@ -13,6 +13,7 @@ import type { TaskDocument } from './core/service.ts';
 import { validColor } from './settings.ts';
 import { exposeSelection, isVisualEdge, leavesDetail } from './core/inline-navigation.ts';
 import { showDetail } from './core/detail-visibility.ts';
+import { textChange } from './core/text-change.ts';
 import type { InlineDetailDraft } from './inline-detail.ts';
 
 export const refreshEffect = StateEffect.define<null>();
@@ -179,8 +180,8 @@ export function createTaskExtension(plugin: TaskInboxPlugin, inline?: InlineDeta
       }
       // Include the list prefix so this range encloses Obsidian's native checkbox replacement.
       // The ID/title stay as document text; selecting the marker exposes the original prefix.
-      if (!selectedMarker && !view.composing) ranges.push(Decoration.replace({ widget: new Checkbox(task, model.path) }).range(task.from + task.raw.search(/\S/), task.idFrom));
-      if (plugin.settings.hideInlineMetadata && !selectedLine && !view.composing) {
+      if (!selectedMarker && (!selectedLine || !view.composing)) ranges.push(Decoration.replace({ widget: new Checkbox(task, model.path) }).range(task.from + task.raw.search(/\S/), task.idFrom));
+      if (plugin.settings.hideInlineMetadata && !selectedLine) {
         for (const field of task.fields) ranges.push(Decoration.replace({}).range(field.from, field.to));
       }
       ranges.push(Decoration.widget({ widget: new Info(task, model.path, !model.inbox), side: 1 }).range(task.to));
@@ -195,7 +196,7 @@ export function createTaskExtension(plugin: TaskInboxPlugin, inline?: InlineDeta
       if (update.docChanged || update.selectionSet || update.viewportChanged || update.focusChanged || update.startState.field(parsed) !== update.state.field(parsed)
         || update.transactions.some(t => t.effects.some(e => e.is(refreshEffect)))) this.decorations = decorations(update.view);
     }
-    destroy() { views.delete(this.view); }
+    destroy() { views.delete(this.view); if (!inline) plugin.forgetDrafts(this.view); }
   }, { decorations: value => value.decorations });
   const panel = (view: EditorView) => {
     plugin.count(view.state.field(parsed).path, 'panelCreate');
@@ -287,6 +288,7 @@ export function createTaskExtension(plugin: TaskInboxPlugin, inline?: InlineDeta
       close.addEventListener('click', leave);
       const status = doc.createElement('div'); status.className = 'taskinbox-error'; status.setAttribute('role', 'status');
       const { draft, id } = this.detail;
+      const incoming = Annotation.define<boolean>();
       const crossing = EditorView.domEventHandlers({
         keydown(event, child) {
           if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return false;
@@ -307,12 +309,25 @@ export function createTaskExtension(plugin: TaskInboxPlugin, inline?: InlineDeta
         EditorView.lineWrapping, history(), Prec.highest(crossing), keymap.of([...defaultKeymap, ...historyKeymap]),
         placeholder('メモを入力'), EditorView.contentAttributes.of({ 'aria-label': `${id}: タスクの詳細` }),
         createTaskExtension(plugin, this.detail),
-        EditorView.updateListener.of(update => { if (update.docChanged) draft.edit(update.state.doc.toString()); }),
+        EditorView.updateListener.of(update => {
+          if (update.docChanged && !update.transactions.some(transaction => transaction.annotation(incoming))) draft.edit(update.state.doc.toString());
+        }),
       ] });
-      const updateStatus = () => { status.textContent = draft.error; status.hidden = !draft.error; };
+      draft.canAcceptExternal = () => !child.compositionStarted;
+      const updateStatus = () => {
+        status.textContent = draft.error; status.hidden = !draft.error;
+        const current = child.state.doc.toString();
+        if (current !== draft.body && !child.compositionStarted) {
+          child.dispatch({ changes: textChange(current, draft.body), annotations: [incoming.of(true), Transaction.addToHistory.of(false)] });
+        }
+      };
       draft.changed = updateStatus;
       updateStatus();
+      const compositionEnd = () => setTimeout(() => draft.resume(), 0);
+      child.contentDOM.addEventListener('compositionend', compositionEnd);
       unmountDetailEditor.set(dom, () => {
+        child.contentDOM.removeEventListener('compositionend', compositionEnd);
+        draft.canAcceptExternal = () => true;
         if (draft.changed === updateStatus) draft.changed = undefined;
         child.destroy();
       });

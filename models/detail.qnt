@@ -17,7 +17,7 @@ module detail {
 
   action step = {
     nondet chosen = Set("open", "external-body", "external-property", "pane", "save", "nested-open").oneOf()
-    val canSave = materialized and not(inPane) and base == body
+    val canSave = materialized and base == body
     all {
       operation' = chosen,
       materialized' = (materialized or chosen == "open"),
@@ -34,7 +34,7 @@ module detail {
   val safety = all {
     not(materialized) implies (body == 0 and base == -1 and properties == 0),
     operation == "save" implies (properties == previousProperties and (not(saved) implies body == previousBody)),
-    saved implies (materialized and not(inPane) and body == base and body == previousBody + 1),
+    saved implies (materialized and body == base and body == previousBody + 1),
     operation == "open" implies (materialized and body == previousBody and body == base),
     operation == "nested-open" implies (body == previousBody and properties == previousProperties),
   }

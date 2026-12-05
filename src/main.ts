@@ -11,6 +11,7 @@ import { TaskService, nameId } from './core/service.ts';
 import type { Detail, Journal, Snapshot, TaskDocument, TaskIO } from './core/service.ts';
 import { detailBody, frontmatter } from './core/frontmatter.ts';
 import { InlineDetailDraft } from './inline-detail.ts';
+import { textChange } from './core/text-change.ts';
 import { assignIdChange, nextId, nextStatus, parseTasks, validatePaths, isTaskId, validPrefix } from './core/tasks.ts';
 import type { EnterCandidate } from './core/auto-assign.ts';
 import type { Task, Status } from './core/tasks.ts';
@@ -23,7 +24,7 @@ export default class TaskInboxPlugin extends Plugin {
   service!: TaskService;
   views = new Set<EditorView>();
   inlineViews = new Set<EditorView>();
-  private drafts = new WeakMap<EditorView, Map<string, { file: TFile; draft: InlineDetailDraft }>>();
+  private drafts = new Map<EditorView, Map<string, { file: TFile; draft: InlineDetailDraft }>>();
   stats: Record<string, Partial<Record<Counter, number>>> = {};
   contextTarget?: { editor: Editor; path: string; id: string; time: number };
   private index = new Map<string, Detail[]>();
@@ -34,6 +35,7 @@ export default class TaskInboxPlugin extends Plugin {
   private records: Journal[] = [];
   private invalidJournal: unknown;
   private disposed = false;
+  private refreshPending = false;
   private cacheRevision = new Map<string, number>();
   private dialogs = new Set<Modal>();
 
@@ -56,10 +58,30 @@ export default class TaskInboxPlugin extends Plugin {
       read: async path => { this.count(path, 'metadataIO'); const file = this.app.vault.getFileByPath(path); return file ? this.app.vault.read(file) : null; },
       list: directory => this.app.vault.getMarkdownFiles().filter(f => f.path.startsWith(`${directory}/`)).map(f => f.path),
       isOpen: path => this.app.workspace.getLeavesOfType('markdown').some(l => (l.view as MarkdownView).file?.path === path),
+      isEditing: path => this.app.workspace.getLeavesOfType('markdown').some(l => {
+        const view = l.view as MarkdownView;
+        return view.file?.path === path && view.getMode() === 'source';
+      }),
       create: async (path, text) => { await this.ensureFolders(path); await this.app.vault.create(path, text); },
       process: async (path, update) => {
         const file = this.app.vault.getFileByPath(path); if (!file) throw new Error(`${path} が見つかりません`);
         return this.app.vault.process(file, update);
+      },
+      processOpen: async (path, update) => {
+        const file = this.app.vault.getFileByPath(path);
+        const views = this.app.workspace.getLeavesOfType('markdown').map(leaf => leaf.view as MarkdownView)
+          .filter(view => view.file === file && file !== null && view.getMode() === 'source');
+        if (!file || !views.length) throw new Error(`${path}: 編集中のノートに接続できません`);
+        const editor = views[0].editor, before = editor.getValue();
+        if (views.some(view => view.editor.getValue() !== before)) throw new Error(`${path}: ペイン間の内容が一致しません`);
+        const after = update(before);
+        if (after !== before) {
+          const change = textChange(before, after);
+          editor.replaceRange(change.insert, editor.offsetToPos(change.from), editor.offsetToPos(change.to));
+          if (editor.getValue() !== after) throw new Error(`${path}: 編集結果を確認できません`);
+          this.observeDetailEditors(path, after);
+        }
+        return after;
       },
       saveJournal: async records => {
         if (this.invalidJournal !== undefined) throw new Error('不正な復旧記録を先に確認してください');
@@ -99,7 +121,10 @@ export default class TaskInboxPlugin extends Plugin {
     this.registerEvent(this.app.workspace.on('editor-menu', (menu, editor, info) => this.addMenu(menu, editor, info)));
     this.registerEvent(this.app.workspace.on('file-open', () => this.refresh()));
     this.registerEvent(this.app.workspace.on('editor-change', (editor, info) => {
-      if (info.file?.path.startsWith(`${this.settings.tasksDirectory}/`)) this.cacheText(info.file.path, editor.getValue());
+      if (info.file?.path.startsWith(`${this.settings.tasksDirectory}/`)) {
+        this.cacheText(info.file.path, editor.getValue());
+        this.observeDetailEditors(info.file.path, editor.getValue());
+      }
     }));
     const changed = (file: TFile) => { if (file.path.startsWith(`${this.settings.tasksDirectory}/`)) this.run(() => this.cacheFile(file)); };
     this.registerEvent(this.app.vault.on('create', file => { if (file instanceof TFile) changed(file); }));
@@ -145,7 +170,12 @@ export default class TaskInboxPlugin extends Plugin {
     void work().catch(error => { console.error('TaskInbox.md', error); new Notice(`TaskInbox.md: ${error instanceof Error ? error.message : String(error)}`, 12000); }).finally(() => this.refresh());
   }
   refresh() {
-    if (!this.disposed) for (const view of [...this.views, ...this.inlineViews]) view.dispatch({ effects: refreshEffect.of(null) });
+    if (this.disposed || this.refreshPending) return;
+    this.refreshPending = true;
+    queueMicrotask(() => {
+      this.refreshPending = false;
+      if (!this.disposed) for (const view of [...this.views, ...this.inlineViews]) view.dispatch({ effects: refreshEffect.of(null) });
+    });
   }
   private persist() {
     const state = structuredClone({ settings: this.settings, journal: this.invalidJournal ?? this.records });
@@ -181,7 +211,10 @@ export default class TaskInboxPlugin extends Plugin {
     const path = await this.service.open(await this.service.capture(doc, id));
     const file = this.app.vault.getFileByPath(path);
     if (!file) throw new Error('詳細ノートが見つかりません');
-    return this.detailDraft(view, id, file, await this.app.vault.read(file));
+    const views = this.app.workspace.getLeavesOfType('markdown').map(leaf => leaf.view as MarkdownView).filter(item => item.file === file && item.getMode() === 'source');
+    const text = views.length ? views[0].editor.getValue() : await this.app.vault.read(file);
+    if (views.some(item => item.editor.getValue() !== text)) throw new Error(`${path}: ペイン間の内容が一致しません`);
+    return this.detailDraft(view, id, file, text);
   }
   existingInlineDetail(view: EditorView, id: string) {
     const details = this.index.get(id) ?? [];
@@ -195,13 +228,29 @@ export default class TaskInboxPlugin extends Plugin {
     const drafts = this.drafts.get(view) ?? new Map<string, { file: TFile; draft: InlineDetailDraft }>();
     this.drafts.set(view, drafts);
     const existing = drafts.get(path);
-    if (existing?.file === file && (existing.draft.dirty || existing.draft.changed)) return { path, draft: existing.draft };
+    if (existing?.file === file) {
+      if (!existing.draft.changed && !existing.draft.dirty) existing.draft.observe(detailBody(text, id));
+      return { path, draft: existing.draft };
+    }
     const body = detailBody(text, id);
     const draft = new InlineDetailDraft(body, (base, next) => this.service.writeDetailBody(path, id, base, next, () => {
       if (this.app.vault.getFileByPath(path) !== file) throw new Error('詳細ノートが移動または削除されました');
     }), message => new Notice(`TaskInbox.md: ${message}`, 12000));
     drafts.set(path, { file, draft });
     return { path, draft };
+  }
+  forgetDrafts(view: EditorView) { this.drafts.delete(view); }
+  private observeDetailEditors(path: string, text: string) {
+    const data = frontmatter(text);
+    if (!data.id || data.invalid) return;
+    const views = this.app.workspace.getLeavesOfType('markdown').map(leaf => leaf.view as MarkdownView)
+      .filter(view => view.file?.path === path && view.getMode() === 'source');
+    if (views.some(view => view.editor.getValue() !== text)) return;
+    const body = detailBody(text, data.id), file = this.app.vault.getFileByPath(path);
+    for (const drafts of this.drafts.values()) {
+      const entry = drafts.get(path);
+      if (entry?.file === file) entry.draft.observe(body);
+    }
   }
   private taskAt(editor: Editor): Task | undefined {
     const offset = editor.posToOffset(editor.getCursor());

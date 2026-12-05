@@ -36,8 +36,8 @@ test('Quint detail traces replay generation, protected saves and nested task rul
           if (base === undefined) { assert.equal(state.saved, false, scenario); break; }
           const next = encode(Number(state.previousBody) + 1);
           const write = service.writeDetailBody(path, 'TASK-1', base, next);
-          if (state.saved) { await write; base = next; covered.add('save'); }
-          else { await assert.rejects(write, /閉じて|本文が変更/, scenario); covered.add(io.opened.has(path) ? 'pane conflict' : 'body conflict'); }
+          if (state.saved) { await write; base = next; covered.add(io.opened.has(path) ? 'pane save' : 'save'); }
+          else { await assert.rejects(write, /本文が変更/, scenario); covered.add('body conflict'); }
           break;
         case 'nested-open':
           await assert.rejects(service.open(await service.capture(nested, 'TASK-2')), /詳細化できません/, scenario);
@@ -54,5 +54,5 @@ test('Quint detail traces replay generation, protected saves and nested task rul
       }
     }
   }
-  assert.deepEqual([...covered].sort(), ['body conflict', 'create', 'nested', 'pane conflict', 'reuse', 'save']);
+  assert.deepEqual([...covered].sort(), ['body conflict', 'create', 'nested', 'pane save', 'reuse', 'save']);
 });

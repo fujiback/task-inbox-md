@@ -13,8 +13,10 @@ export interface TaskIO {
   read(path: string): Promise<string | null>;
   list(directory: string): string[];
   isOpen(path: string): boolean;
+  isEditing?(path: string): boolean;
   create(path: string, text: string): Promise<void>;
   process(path: string, update: (text: string) => string): Promise<string>;
+  processOpen?(path: string, update: (text: string) => string): Promise<string>;
   saveJournal(records: Journal[]): Promise<void>;
   notice(message: string): void;
 }
@@ -106,11 +108,19 @@ export class TaskService {
     });
   }
   async writeDetailBody(path: string, id: string, expected: string, body: string, check = () => {}) {
-    return this.io.process(path, current => {
+    const update = (current: string) => {
       check();
       if (!path.startsWith(`${this.paths.tasksDirectory}/`)) throw new Error('Tasksの設定が変更されました');
-      this.assertClosed(path);
       return replaceDetailBody(current, id, expected, body);
+    };
+    const editing = () => this.io.isEditing?.(path) ?? this.io.isOpen(path);
+    if (editing()) {
+      if (!this.io.processOpen) throw new Error(`${path}: 編集中のノートに接続できません`);
+      return this.io.processOpen(path, update);
+    }
+    return this.io.process(path, current => {
+      if (editing()) throw new Error(`${path}: 編集中のノートに接続できません`);
+      return update(current);
     });
   }
   async setStatus(snapshot: Snapshot, status: Status) {
