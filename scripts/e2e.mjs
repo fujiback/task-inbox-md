@@ -335,9 +335,45 @@ try {
   const memo = detail.getByRole('textbox', { name: '仕事-9: タスクの詳細' });
   await memo.waitFor();
   await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '仕事-9: タスクの詳細');
+  await page.waitForFunction(() => {
+    const detail = document.querySelector('.taskinbox-detail[data-detail-id="仕事-9"]');
+    const checkbox = document.querySelector('.taskinbox-checkbox[data-task-id="仕事-9"]');
+    return detail?.getBoundingClientRect().width > 0 && checkbox?.getBoundingClientRect().width > 0;
+  });
   assert.ok(await memo.evaluate(element => element === document.activeElement));
   assert.ok(await detail.evaluate(element => element.previousElementSibling?.textContent.includes('仕事-9')));
   assert.match(await detailSource(), /^---\nid: 仕事-9\ncreated: .+\n---\n$/);
+  const beforeEmptyClose = await source();
+  await page.keyboard.press('Backspace');
+  await detail.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => document.activeElement?.classList.contains('cm-content')
+    && !document.activeElement.closest('.taskinbox-detail'));
+  assert.match(await detailSource(), /^---\nid: 仕事-9\ncreated: .+\n---\n$/);
+  assert.equal(await source(), beforeEmptyClose);
+  await page.evaluate(async () => {
+    await app.plugins.disablePlugin('task-inbox-md');
+    await app.plugins.enablePlugin('task-inbox-md');
+  });
+  await page.getByRole('checkbox', { name: /仕事-9/ }).waitFor();
+  await page.waitForFunction(() => app.plugins.plugins['task-inbox-md'].index.get('仕事-9')?.length === 1);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await detail.count(), 0, 'empty existing detail must not open automatically');
+  await focusParentTask();
+  await page.keyboard.press('Shift+Enter');
+  await memo.waitFor();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '仕事-9: タスクの詳細');
+  const detailIndent = await detail.evaluate(element => {
+    const checkbox = element.ownerDocument.querySelector('.taskinbox-checkbox[data-task-id="仕事-9"]');
+    const content = element.querySelector('.cm-content');
+    return { offset: content.getBoundingClientRect().left - checkbox.getBoundingClientRect().left,
+      detailLeft: element.getBoundingClientRect().left, checkboxLeft: checkbox.getBoundingClientRect().left,
+      margin: getComputedStyle(element).marginInlineStart, fontSize: parseFloat(getComputedStyle(checkbox).fontSize) };
+  });
+  await screenshot('inline-detail-empty');
+  assert.ok(detailIndent.offset >= detailIndent.fontSize, `Detail indentation is too small: ${JSON.stringify(detailIndent)}`);
+  await page.keyboard.insertText('仮');
+  await page.keyboard.press('Backspace');
+  assert.equal(await detail.count(), 1, 'deleting the last character must keep the detail open');
   await page.keyboard.insertText('日本語の詳細メモ');
   await page.keyboard.press('Enter');
   await page.keyboard.insertText('- [ ] 確認する');

@@ -11,7 +11,7 @@ Quint 0.35.0を開発依存に固定し、設計モデルを `models/` でGit管
 | `models/archive.qnt` | 移動・故障・復旧 | Archive処理とI/O故障注入 |
 | `models/detail.qnt` | 初回生成・再利用・本文保存・外部編集 | 詳細生成と本文の条件付き保存、子タスクの詳細化拒否 |
 | `models/inline_navigation.qnt` | フォーカス、選択、IME、下端の移動 | 属性表示と詳細欄からの移動判定 |
-| `models/detail_visibility.qnt` | 詳細の有効性、重複、開閉、未保存の入力 | 詳細欄の表示判定 |
+| `models/detail_visibility.qnt` | 詳細の有効性、重複、開閉、本文の有無、未保存の入力 | 詳細欄の表示判定 |
 | `models/detail_panes.qnt` | 編集中バッファと保存済みファイルの分離 | 別ペイン中の本文保存と競合の拒否 |
 
 状態モデルは16通りの状態遷移を含みます。同じ状態の再指定では日時を変えず、
