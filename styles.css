@@ -1,4 +1,5 @@
 .taskinbox-id { color: var(--link-color); text-decoration: underline; text-decoration-style: dotted; cursor: text; }
+.taskinbox-title { font-weight: var(--font-semibold); }
 .taskinbox-panel { display: flex; justify-content: space-between; align-items: center; padding: var(--size-4-2) var(--size-4-3); color: var(--text-muted); background: var(--background-secondary); border-bottom: 1px solid var(--background-modifier-border); font-size: var(--font-small); gap: var(--size-4-2); flex-wrap: wrap; }
 .taskinbox-checkbox { display: inline-flex; position: relative; box-sizing: border-box; vertical-align: -0.12em; width: 17px; height: 17px; min-width: 17px; padding: 0; margin: 0 0.5em 0 0; border: 1.5px solid var(--text-muted); border-radius: 3px; background: var(--background-primary); box-shadow: none; cursor: pointer; }
 .taskinbox-checkbox.taskinbox-wip { border-color: var(--color-orange); background: linear-gradient(to right, var(--color-orange) 50%, var(--background-primary) 50%); }
