@@ -41,9 +41,23 @@ export function updateFrontmatter(text: string, id: string, patch: Patch): strin
   return `---${parts.eol}${String(doc).replace(/\r?\n/g, parts.eol)}---${parts.eol}${parts.body}`;
 }
 
-export function createDetail(id: string, title: string, metadata: Metadata): string {
+export function createDetail(id: string, metadata: Metadata): string {
   const doc = new Document({ id, ...metadata });
-  return `---\n${String(doc)}---\n\n# ${title}\n`;
+  return `---\n${String(doc)}---\n`;
+}
+
+export function detailBody(text: string, id: string): string {
+  const parts = split(text), current = frontmatter(text);
+  if (!parts || current.invalid || current.id !== id) throw new Error(`${id}: Frontmatterのidまたは属性が不正です`);
+  return parts.body.replace(/\r\n/g, '\n');
+}
+
+export function replaceDetailBody(text: string, id: string, expected: string, body: string): string {
+  if (detailBody(text, id) !== expected) throw new Error(`${id}: 詳細の本文が変更されました`);
+  const parts = split(text)!;
+  const header = text.slice(0, text.length - parts.body.length);
+  const separator = body && !header.endsWith('\n') ? parts.eol : '';
+  return header + separator + body.replace(/\n/g, parts.eol);
 }
 
 export function undoPatch(before: Metadata, patch: Patch): Patch {

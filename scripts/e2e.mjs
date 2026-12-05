@@ -145,7 +145,7 @@ try {
   await page.getByRole('button', { name: '確定', exact: true }).click(); await waitSource('TASK-1.*\\[labels:: design\\]');
   await page.locator('[data-taskinbox-id="TASK-1"]').click({ modifiers: ['Control'] });
   await page.waitForFunction(() => app.workspace.getActiveFile()?.path === 'Tasks/TASK-1 設計をレビューする.md');
-  await page.locator('.workspace-leaf.mod-active .cm-content').filter({ hasText: '設計をレビューする' }).waitFor();
+  await page.waitForFunction(() => app.workspace.getActiveFile()?.path.startsWith('Tasks/TASK-1 '));
   await screenshot('detail-note');
   assert.ok(!(await source()).split('\n').find(l => l.includes('TASK-1')).includes('[created::'));
   await page.evaluate(async () => {
@@ -322,6 +322,63 @@ try {
   await page.keyboard.press('Enter');
   await waitSource('仕事-9 日本語の新タスク');
   console.log('PASS: configurable prefix validation, collision avoidance and reload compatibility');
+  const detailPath = 'Tasks/仕事-9 日本語の新タスク.md';
+  const detailSource = () => readFile(`${vault}/${detailPath}`, 'utf8');
+  const focusParentTask = () => page.evaluate(() => {
+    const editor = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === 'Inbox.md').view.editor;
+    const line = editor.getValue().split('\n').findIndex(text => text.includes('仕事-9 日本語の新タスク'));
+    editor.setCursor({ line, ch: 12 }); editor.focus();
+  });
+  await focusParentTask();
+  await page.keyboard.press('Shift+Enter');
+  const detail = page.locator('.taskinbox-detail');
+  const memo = detail.getByRole('textbox', { name: '仕事-9: タスクの詳細' });
+  await memo.waitFor();
+  assert.ok(await memo.evaluate(element => element === document.activeElement));
+  assert.ok(await detail.evaluate(element => element.previousElementSibling?.textContent.includes('仕事-9')));
+  assert.match(await detailSource(), /^---\nid: 仕事-9\ncreated: .+\n---\n$/);
+  await page.keyboard.insertText('日本語の詳細メモ');
+  await page.keyboard.press('Enter');
+  await page.keyboard.insertText('- [ ] 確認する');
+  await page.keyboard.press('Enter');
+  await detail.getByRole('checkbox', { name: /仕事-10/ }).waitFor();
+  await detail.getByRole('checkbox', { name: /仕事-10/ }).click();
+  await detail.getByRole('checkbox', { name: /仕事-10: WIP/ }).waitFor();
+  await page.waitForFunction(async path => {
+    const file = app.vault.getFileByPath(path);
+    return (await app.vault.read(file)).includes('[/] 仕事-10 確認する');
+  }, detailPath);
+  assert.match(await detailSource(), /日本語の詳細メモ\n- \[\/\] 仕事-10 確認する/);
+  assert.doesNotMatch(await source(), /日本語の詳細メモ|確認する|!\[\[/);
+  await detail.locator('[data-taskinbox-id="仕事-10"]').click({ modifiers: ['Control'] });
+  assert.equal(await detail.count(), 1);
+  await page.keyboard.press('Control+End');
+  await screenshot('inline-detail');
+  await detail.getByRole('button', { name: /詳細を閉じる/ }).click();
+  assert.equal(await page.evaluate(() => app.plugins.plugins['task-inbox-md'].inlineViews.size), 0);
+  await focusParentTask();
+  await page.keyboard.press('Shift+Enter');
+  await memo.getByText('日本語の詳細メモ', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => app.vault.getMarkdownFiles().filter(file => file.path.startsWith('Tasks/仕事-')).length), 1);
+  console.log('PASS: Shift+Enter opens and reuses a body-only detail editor, saving subtasks in the source file');
+  await page.evaluate(async path => {
+    const file = app.vault.getFileByPath(path);
+    await app.vault.process(file, current => `${current}\n別の場所で更新\n`);
+  }, detailPath);
+  await page.keyboard.press('Control+End');
+  await page.keyboard.insertText('未保存の入力');
+  await detail.getByRole('status').getByText(/未保存.*本文が変更/).waitFor();
+  await memo.getByText('未保存の入力', { exact: true }).waitFor();
+  assert.match(await detailSource(), /別の場所で更新/);
+  assert.doesNotMatch(await detailSource(), /未保存の入力/);
+  await page.evaluate(async path => {
+    const leaf = app.workspace.getLeaf('tab');
+    await leaf.openFile(app.vault.getFileByPath(path), { state: { mode: 'source' } });
+  }, detailPath);
+  const detailTab = page.locator('.workspace-leaf.mod-active');
+  await detailTab.getByRole('checkbox', { name: /仕事-10: WIP/ }).waitFor();
+  assert.equal(await detailTab.locator('.taskinbox-panel').count(), 0);
+  console.log('PASS: external body changes are protected, drafts are retained, and subtasks render in standalone detail notes');
   assert.deepEqual(runtimeErrors, [], 'Unexpected renderer/console errors');
 } catch (error) {
   console.error(launchLog);

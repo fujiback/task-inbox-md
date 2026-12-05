@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
-import { frontmatter, updateFrontmatter, createDetail, undoPatch } from './frontmatter.ts';
+import { frontmatter, updateFrontmatter, createDetail, replaceDetailBody, undoPatch } from './frontmatter.ts';
 import { parseTasks, inlineChanges, transition, archiveCandidates, validatePaths, isTaskId } from './tasks.ts';
 import type { Task, Metadata, Patch, Status, Change } from './tasks.ts';
 
 export interface Paths { inboxPath: string; tasksDirectory: string; archivePath: string }
-export interface TaskDocument { path: string; read(): string; change(changes: Change[]): void }
+export interface TaskDocument { path: string; inlineOnly?: boolean; read(): string; change(changes: Change[]): void }
 export interface Journal {
   operation: string; source: string; destination: string; id: string; block: string;
   phase: 'prepared' | 'copied' | 'deleting'; afterHash: string;
@@ -18,7 +18,7 @@ export interface TaskIO {
   saveJournal(records: Journal[]): Promise<void>;
   notice(message: string): void;
 }
-export interface Detail { path: string; text: string; metadata: Metadata; invalid: boolean; diagnostics: string[] }
+export interface Detail { path: string; id?: string; text: string; metadata: Metadata; invalid: boolean; diagnostics: string[] }
 export interface Snapshot { doc: TaskDocument; id: string; raw: string; directory: string; detail?: Detail }
 const identity = (text: string) => text.replace(/\r?\n$/, '');
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -77,12 +77,13 @@ export class TaskService {
   async capture(doc: TaskDocument, id: string): Promise<Snapshot> {
     const task = this.current(doc, id);
     const directory = this.paths.tasksDirectory;
-    const detail = await this.findDetail(id, directory);
+    const detail = doc.inlineOnly ? undefined : await this.findDetail(id, directory);
     return { doc, id, raw: task.raw, directory, detail };
   }
   async open(snapshot: Snapshot): Promise<string> {
     return this.exclusive(async () => {
       const { doc, id } = snapshot;
+      if (doc.inlineOnly) throw new Error('詳細ノート内のタスクは詳細化できません');
       if (snapshot.directory !== this.paths.tasksDirectory) throw new Error('Tasksの設定が変更されました。操作をやり直してください');
       const task = this.current(doc, id, snapshot.raw);
       const existing = await this.findDetail(id, snapshot.directory);
@@ -92,7 +93,7 @@ export class TaskService {
       }
       if (task.invalid) throw new Error(`${id}: 不正な属性を先に修正してください`);
       const path = `${snapshot.directory}/${detailName(id, task.title)}`;
-      const content = createDetail(id, task.title, task.metadata);
+      const content = createDetail(id, task.metadata);
       await this.io.create(path, content);
       try {
         if (await this.io.read(path) !== content) throw new Error('生成した詳細が変更されました');
@@ -104,6 +105,14 @@ export class TaskService {
       return path;
     });
   }
+  async writeDetailBody(path: string, id: string, expected: string, body: string, check = () => {}) {
+    return this.io.process(path, current => {
+      check();
+      if (!path.startsWith(`${this.paths.tasksDirectory}/`)) throw new Error('Tasksの設定が変更されました');
+      this.assertClosed(path);
+      return replaceDetailBody(current, id, expected, body);
+    });
+  }
   async setStatus(snapshot: Snapshot, status: Status) {
     await this.edit(snapshot, {}, status);
   }
@@ -113,7 +122,7 @@ export class TaskService {
       if (snapshot.directory !== this.paths.tasksDirectory) throw new Error('Tasksの設定が変更されました。操作をやり直してください');
       const task = this.current(doc, id, snapshot.raw);
       if (task.invalid) throw new Error(`${id}: 不正な属性・状態を修正してください`);
-      const detail = await this.findDetail(id, snapshot.directory);
+      const detail = doc.inlineOnly ? undefined : await this.findDetail(id, snapshot.directory);
       if (snapshot.detail?.path !== detail?.path || snapshot.detail?.text !== detail?.text) throw new Error(`${id}: 詳細が変更されました`);
       if (detail && task.fields.length) throw new Error(`${id}: インラインと詳細の重複・競合を先に解決してください`);
       const metadata = detail?.metadata ?? task.metadata;

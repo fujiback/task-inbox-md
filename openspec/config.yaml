@@ -4,7 +4,7 @@ skillsScope: project
 context: |
   task-inbox-mdは、Org-modeに着想を得たMarkdown中心のタスク管理プロジェクト。
   TaskInbox.mdはTypeScript製のObsidianデスクトッププラグイン。
-  Markdownを正本とし、CodeMirrorの公開APIでInboxだけを装飾する。
+  Markdownを正本とし、CodeMirrorの公開APIでInboxと詳細ノートを装飾する。
   Node.jsのテストとQuintのモデル・生成トレースで振る舞いを検証する。
   開発Intent（目的・背景・判断理由）をChangeに蓄積する。
   新しいChange名は作成日を付けず、目的を表す小文字英数字のkebab-caseとする。
