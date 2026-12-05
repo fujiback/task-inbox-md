@@ -7,6 +7,24 @@
 
 ## 導入
 
+### BRATを使う
+
+最初のGitHub Releaseが公開されると、公式コミュニティプラグインへの登録前でも
+[BRAT](https://github.com/TfTHacker/obsidian42-brat)から導入できます。
+TaskInbox.mdはObsidian 1.8.7以降のデスクトップ版に対応します。
+
+1. ObsidianのコミュニティプラグインからBRATをインストールして有効にします。
+2. コマンドパレットで **BRAT: Add a beta plugin for testing** を実行します。
+3. `fujiback/task-inbox-md` を入力し、**Add Plugin** を選びます。
+4. コミュニティプラグイン一覧を更新し、TaskInbox.mdを有効にします。
+
+更新するにはコマンドパレットで **BRAT: Check for updates to all beta plugins and UPDATE**
+を実行します。BRATの設定でObsidian起動時の自動更新も有効にできます。
+バージョンを固定するコマンドで導入した場合は自動更新されません。
+設定でInbox、Tasks、Doneのパスを変更できます。
+
+### ソースからビルドする
+
 Node.js 24とnpmを用意し、このリポジトリで実行します。
 
 ```sh
@@ -17,7 +35,6 @@ npm run build
 `dist/task-inbox-md/` に生成される `main.js`、`manifest.json`、`styles.css` と
 第三者ライセンスを、Vaultの `.obsidian/plugins/task-inbox-md/` に配置します。
 Obsidianのコミュニティプラグイン設定でTaskInbox.mdを有効にしてください。
-設定でInbox、Tasks、Doneのパスを変更できます。
 
 まず試す場合は `npm run prepare:test-vault` が出力する `.test-vault-*/` をVaultとして開きます。
 このコマンドとE2Eテストは実行ごとに新しい専用Vaultを作り、以前の結果を残します。原稿は
@@ -98,3 +115,4 @@ E2EはWindowsのインストール済みObsidianと専用プロファイルを�
 
 [開発フロー](CONTRIBUTING.md)、[OpenSpec運用](docs/development/openspec.md)、
 [CI運用](docs/development/ci.md)、[構成と判断](docs/architecture_description.md)も参照してください。
+[リリース手順](docs/development/release.md)にはバージョン更新と配布の方法を記載しています。
