@@ -24,6 +24,18 @@ const identity = (text: string) => text.replace(/\r?\n$/, '');
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 export const nameId = (path: string) => /^(TASK-\d+)(?:\s[^/]*)?\.md$/i.exec(path.split('/').at(-1) ?? '')?.[1];
 
+function detailName(id: string, title: string): string {
+  const safe = title.replace(/[\\/:*?"<>|#[\]^\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim();
+  const limit = Math.max(0, 180 - new TextEncoder().encode(`${id} .md`).length);
+  let suffix = '';
+  for (const char of safe) {
+    if (new TextEncoder().encode(suffix + char).length > limit) break;
+    suffix += char;
+  }
+  suffix = suffix.replace(/[.\s]+$/u, '');
+  return `${id}${suffix ? ` ${suffix}` : ''}.md`;
+}
+
 export class TaskService {
   io: TaskIO;
   paths: Paths;
@@ -75,7 +87,7 @@ export class TaskService {
         return existing.path;
       }
       if (task.invalid) throw new Error(`${id}: 不正な属性を先に修正してください`);
-      const path = `${snapshot.directory}/${id}.md`;
+      const path = `${snapshot.directory}/${detailName(id, task.title)}`;
       const content = createDetail(id, task.title, task.metadata);
       await this.io.create(path, content);
       try {

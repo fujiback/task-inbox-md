@@ -24,12 +24,12 @@ test('YAML edits preserve unknown attributes, comments and body and reject dupli
 test('materialization migrates all known attributes and leaves unknown content', async () => {
   const { io, doc, service } = setup();
   const snapshot = await service.capture(doc, 'TASK-1');
-  assert.equal(await service.open(snapshot), 'Tasks/TASK-1.md');
+  assert.equal(await service.open(snapshot), 'Tasks/TASK-1 title custom keep.md');
   assert.equal(doc.text, '- [ ] TASK-1 title [custom:: keep]\n');
-  const content = io.files.get('Tasks/TASK-1.md')!;
+  const content = io.files.get('Tasks/TASK-1 title custom keep.md')!;
   assert.equal(frontmatter(content).metadata.created, '2026-12-01');
   const again = await service.capture(doc, 'TASK-1');
-  assert.equal(await service.open(again), 'Tasks/TASK-1.md');
+  assert.equal(await service.open(again), 'Tasks/TASK-1 title custom keep.md');
   assert.equal(io.files.size, 1);
 });
 
@@ -40,7 +40,21 @@ test('failed creation preserves inline data; concurrent edits after creation pre
   io.failWrite = false; io.afterWrite = () => { doc.text += 'unrelated\n'; doc.text = doc.text.replace('title', 'edited'); };
   await service.open(snapshot);
   assert.match(doc.text, /\[created:: 2026-12-01\]/);
-  assert.ok(io.files.has('Tasks/TASK-1.md')); assert.ok(io.notices.length);
+  assert.ok(io.files.has('Tasks/TASK-1 title custom keep.md')); assert.ok(io.notices.length);
+});
+
+test('detail names keep useful text, sanitize unsafe characters and reuse legacy notes', async () => {
+  const { doc, service } = setup('- [ ] TASK-1 日本語 / 作業: 確認?\n');
+  assert.equal(await service.open(await service.capture(doc, 'TASK-1')), 'Tasks/TASK-1 日本語 作業 確認.md');
+  const legacy = setup('- [ ] TASK-2 今の名前\n');
+  legacy.io.files.set('Tasks/TASK-2.md', '---\nid: TASK-2\n---\n');
+  assert.equal(await legacy.service.open(await legacy.service.capture(legacy.doc, 'TASK-2')), 'Tasks/TASK-2.md');
+  assert.equal(legacy.io.files.size, 1);
+  const long = setup(`- [ ] TASK-3 ${'あ'.repeat(200)}\n`);
+  const path = await long.service.open(await long.service.capture(long.doc, 'TASK-3'));
+  assert.ok(Buffer.byteLength(path.split('/').at(-1)!, 'utf8') <= 180);
+  const empty = setup('- [ ] TASK-4 ???\n');
+  assert.equal(await empty.service.open(await empty.service.capture(empty.doc, 'TASK-4')), 'Tasks/TASK-4.md');
 });
 
 test('metadata context follows row movement and rejects stale values, duplicate IDs and external conflicts', async () => {
@@ -142,7 +156,7 @@ test('materialization fixes its Tasks directory at operation start and rejects s
   const snapshot = await service.capture(doc, 'TASK-1'), read = io.read.bind(io);
   io.read = async path => { const content = await read(path); if (path === 'Tasks/Other.md') service.paths = { ...paths, tasksDirectory: 'Changed' }; return content; };
   await service.open(snapshot);
-  assert.ok(io.files.has('Tasks/TASK-1.md')); assert.ok(!io.files.has('Changed/TASK-1.md'));
+  assert.ok(io.files.has('Tasks/TASK-1 title custom keep.md')); assert.ok(!io.files.has('Changed/TASK-1 title custom keep.md'));
   const stale = await service.capture(doc, 'TASK-1'); service.paths = { ...paths, tasksDirectory: 'Elsewhere' };
   await assert.rejects(service.edit(stale, { flagged: true }), /設定/);
 });
