@@ -346,6 +346,9 @@ try {
   await detail.getByRole('checkbox', { name: /仕事-10/ }).click();
   await detail.getByRole('checkbox', { name: /仕事-10: WIP/ }).waitFor();
   await detail.getByText('確認する', { exact: false }).click();
+  assert.equal(await detail.locator('.taskinbox-title').count(), 0);
+  const titleWeight = await page.locator('[data-taskinbox-id="仕事-9"]').locator('xpath=..').locator('.taskinbox-title').first().evaluate(element => Number(getComputedStyle(element).fontWeight));
+  assert.ok(titleWeight >= 600, `Inbox task title font weight was ${titleWeight}`);
   await page.waitForFunction(() => {
     const view = [...app.plugins.plugins['task-inbox-md'].inlineViews].find(item => item.dom.closest('.taskinbox-detail')?.dataset.detailId === '仕事-9');
     return view.hasFocus && view.state.doc.lineAt(view.state.selection.main.head).text.includes('仕事-10');
@@ -418,8 +421,57 @@ try {
   });
   await anotherDetail.getByText('別の詳細', { exact: true }).waitFor();
   await detail.getByText('日本語の詳細メモ', { exact: true }).waitFor();
+  await page.evaluate(() => {
+    const editor = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === 'Inbox.md').view.editor;
+    const line = editor.getValue().split('\n').findIndex(value => value.includes('仕事-9 日本語の新タスク')) + 1;
+    editor.replaceRange('次の行の十分に長い文章です。横位置を確認します。', { line, ch: 0 }, { line, ch: editor.getLine(line).length });
+    const child = [...app.plugins.plugins['task-inbox-md'].inlineViews].find(item => item.dom.closest('.taskinbox-detail')?.dataset.detailId === '仕事-9');
+    child.dispatch({ changes: { from: child.state.doc.line(2).to, to: child.state.doc.length }, selection: { anchor: 5 } });
+    child.focus();
+  });
+  await page.keyboard.press('ArrowDown');
+  await page.waitForFunction(() => {
+    const child = [...app.plugins.plugins['task-inbox-md'].inlineViews].find(item => item.dom.closest('.taskinbox-detail')?.dataset.detailId === '仕事-9');
+    return child.hasFocus && child.state.doc.lineAt(child.state.selection.main.head).number === 2;
+  });
+  await page.keyboard.press('Control+End');
+  await page.evaluate(() => {
+    const child = [...app.plugins.plugins['task-inbox-md'].inlineViews].find(item => item.dom.closest('.taskinbox-detail')?.dataset.detailId === '仕事-9');
+    const start = child.moveToLineBoundary(child.state.selection.main, false, true).head;
+    child.dispatch({ selection: { anchor: Math.min(start + 2, child.state.doc.length) } });
+  });
+  const childX = await page.evaluate(() => {
+    const child = [...app.plugins.plugins['task-inbox-md'].inlineViews].find(item => item.dom.closest('.taskinbox-detail')?.dataset.detailId === '仕事-9');
+    return child.coordsAtPos(child.state.selection.main.head).left;
+  });
+  await page.keyboard.press('ArrowDown');
+  await page.waitForFunction(() => app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === 'Inbox.md').view.editor.hasFocus());
+  const parentX = await page.evaluate(() => {
+    const editor = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === 'Inbox.md').view.editor;
+    return editor.cm.coordsAtPos(editor.cm.state.selection.main.head).left;
+  });
+  assert.ok(Math.abs(childX - parentX) < 20, `caret moved horizontally by ${Math.abs(childX - parentX)}px`);
+  await page.keyboard.press('ArrowUp');
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '仕事-9: タスクの詳細');
+  const returnedX = await page.evaluate(() => {
+    const child = [...app.plugins.plugins['task-inbox-md'].inlineViews].find(item => item.dom.closest('.taskinbox-detail')?.dataset.detailId === '仕事-9');
+    return child.coordsAtPos(child.state.selection.main.head).left;
+  });
+  assert.ok(Math.abs(parentX - returnedX) < 20, `caret moved horizontally by ${Math.abs(parentX - returnedX)}px`);
   await focusParentTask();
-  await page.keyboard.press('End');
+  const taskX = await page.evaluate(() => {
+    const editor = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === 'Inbox.md').view.editor;
+    return editor.cm.coordsAtPos(editor.cm.state.selection.main.head).left;
+  });
+  await page.keyboard.press('ArrowDown');
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '仕事-9: タスクの詳細');
+  const firstX = await page.evaluate(() => {
+    const child = [...app.plugins.plugins['task-inbox-md'].inlineViews].find(item => item.dom.closest('.taskinbox-detail')?.dataset.detailId === '仕事-9');
+    return child.coordsAtPos(child.state.selection.main.head).left;
+  });
+  assert.ok(Math.abs(taskX - firstX) < 20, `caret moved horizontally by ${Math.abs(taskX - firstX)}px`);
+  await page.keyboard.press('ArrowUp');
+  await page.waitForFunction(() => app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === 'Inbox.md').view.editor.hasFocus());
   await page.keyboard.press('ArrowDown');
   await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '仕事-9: タスクの詳細');
   await page.keyboard.press('Control+End');
@@ -439,7 +491,7 @@ try {
   await page.keyboard.press('Control+End');
   await page.keyboard.insertText('未保存の入力');
   await detail.getByRole('status').getByText(/未保存.*本文が変更/).waitFor();
-  await memo.getByText('未保存の入力', { exact: true }).waitFor();
+  await page.waitForFunction(() => document.querySelector('.taskinbox-detail[data-detail-id="仕事-9"] .cm-content').innerText.includes('未保存の入力'));
   assert.match(await detailSource(), /別の場所で更新/);
   assert.doesNotMatch(await detailSource(), /未保存の入力/);
   await page.evaluate(async path => {

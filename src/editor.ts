@@ -11,7 +11,7 @@ import type { Task, Metadata } from './core/tasks.ts';
 import type TaskInboxPlugin from './main.ts';
 import type { TaskDocument } from './core/service.ts';
 import { validColor } from './settings.ts';
-import { exposeSelection, leavesDetail } from './core/inline-navigation.ts';
+import { exposeSelection, isVisualEdge, leavesDetail } from './core/inline-navigation.ts';
 import { showDetail } from './core/detail-visibility.ts';
 import type { InlineDetailDraft } from './inline-detail.ts';
 
@@ -169,6 +169,14 @@ export function createTaskExtension(plugin: TaskInboxPlugin, inline?: InlineDeta
       const attributes: Record<string, string> = { 'data-taskinbox-id': task.id };
       if (model.inbox) attributes.title = 'Shift+Enterで詳細を編集 / Ctrl/Cmd + クリックで別タブに開く';
       ranges.push(Decoration.mark({ class: 'taskinbox-id', attributes }).range(task.idFrom, task.idFrom + task.id.length));
+      if (model.inbox) {
+        let from = task.idFrom + task.id.length;
+        for (const field of task.fields) {
+          if (from < field.from) ranges.push(Decoration.mark({ class: 'taskinbox-title' }).range(from, field.from));
+          from = field.to;
+        }
+        if (from < task.to) ranges.push(Decoration.mark({ class: 'taskinbox-title' }).range(from, task.to));
+      }
       // Include the list prefix so this range encloses Obsidian's native checkbox replacement.
       // The ID/title stay as document text; selecting the marker exposes the original prefix.
       if (!selectedMarker && !view.composing) ranges.push(Decoration.replace({ widget: new Checkbox(task, model.path) }).range(task.from + task.raw.search(/\S/), task.idFrom));
@@ -236,6 +244,25 @@ export function createTaskExtension(plugin: TaskInboxPlugin, inline?: InlineDeta
   const unmountDetailEditor = new WeakMap<HTMLElement, () => void>();
   type DetailState = { opened: Map<string, OpenDetail>; closed: Set<string>; path: string };
   const setDetails = StateEffect.define<DetailState>();
+  const visualEdge = (view: EditorView, forward: boolean) => {
+    const selection = view.state.selection.main;
+    const line = view.state.doc.lineAt(selection.head);
+    const boundary = view.moveToLineBoundary(selection, forward, true).head;
+    const edge = view.moveToLineBoundary(EditorSelection.cursor(forward ? line.to : line.from), forward, true).head;
+    return isVisualEdge(line.number === (forward ? view.state.doc.lines : 1), boundary, edge);
+  };
+  const transfer = (from: EditorView, to: EditorView, lineNumber: number, lastVisualLine: boolean) => {
+    const source = from.coordsAtPos(from.state.selection.main.head);
+    const line = to.state.doc.line(lineNumber);
+    const target = to.coordsAtPos(lastVisualLine ? line.to : line.from, lastVisualLine ? -1 : 1);
+    let position = lastVisualLine ? line.to : line.from;
+    if (source && target) {
+      const candidate = to.posAtCoords({ x: source.left, y: (target.top + target.bottom) / 2 }, false);
+      if (candidate !== null) position = Math.max(line.from, Math.min(line.to, candidate));
+    }
+    to.dispatch({ selection: { anchor: position }, scrollIntoView: true });
+    to.focus();
+  };
   const openDetails = StateField.define<DetailState>({
     create: () => ({ opened: new Map(), closed: new Set(), path: '' }),
     update(value, transaction) {
@@ -260,8 +287,24 @@ export function createTaskExtension(plugin: TaskInboxPlugin, inline?: InlineDeta
       close.addEventListener('click', leave);
       const status = doc.createElement('div'); status.className = 'taskinbox-error'; status.setAttribute('role', 'status');
       const { draft, id } = this.detail;
+      const crossing = EditorView.domEventHandlers({
+        keydown(event, child) {
+          if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return false;
+          const down = event.key === 'ArrowDown', selection = child.state.selection;
+          if (!leavesDetail(selection.ranges.length, selection.main.empty, visualEdge(child, down),
+            event.shiftKey || event.altKey || event.ctrlKey || event.metaKey,
+            event.isComposing || event.keyCode === 229 || child.compositionStarted)) return false;
+          const matches = parent.state.field(parsed).tasks.filter(task => task.id === id && task.status);
+          if (matches.length !== 1) return false;
+          const line = parent.state.doc.lineAt(matches[0].to);
+          const next = down && line.number < parent.state.doc.lines ? line.number + 1 : line.number;
+          event.preventDefault();
+          transfer(child, parent, next, !down);
+          return true;
+        },
+      });
       const child = new EditorView({ doc: draft.body, parent: dom, extensions: [
-        EditorView.lineWrapping, history(), keymap.of([...defaultKeymap, ...historyKeymap]),
+        EditorView.lineWrapping, history(), Prec.highest(crossing), keymap.of([...defaultKeymap, ...historyKeymap]),
         placeholder('メモを入力'), EditorView.contentAttributes.of({ 'aria-label': `${id}: タスクの詳細` }),
         createTaskExtension(plugin, this.detail),
         EditorView.updateListener.of(update => { if (update.docChanged) draft.edit(update.state.doc.toString()); }),
@@ -276,22 +319,6 @@ export function createTaskExtension(plugin: TaskInboxPlugin, inline?: InlineDeta
       dom.append(close, status);
       dom.addEventListener('keydown', event => {
         if (event.key === 'Escape' && !event.isComposing && !child.compositionStarted) { event.preventDefault(); parent.focus(); }
-        if (event.key === 'ArrowDown' && child.hasFocus) {
-          const selection = child.state.selection;
-          const finalVisualLine = child.moveToLineBoundary(selection.main, true, true).head === child.state.doc.length;
-          if (leavesDetail(selection.ranges.length, selection.main.empty, finalVisualLine,
-            event.shiftKey || event.altKey || event.ctrlKey || event.metaKey,
-            event.isComposing || event.keyCode === 229 || child.compositionStarted)) {
-            const matches = parent.state.field(parsed).tasks.filter(task => task.id === id && task.status);
-            if (matches.length === 1) {
-              const line = parent.state.doc.lineAt(matches[0].to);
-              const next = line.number < parent.state.doc.lines ? parent.state.doc.line(line.number + 1).from : line.to;
-              event.preventDefault();
-              parent.dispatch({ selection: { anchor: next }, scrollIntoView: true });
-              parent.focus();
-            }
-          }
-        }
         event.stopPropagation();
       });
       return dom;
@@ -362,8 +389,7 @@ export function createTaskExtension(plugin: TaskInboxPlugin, inline?: InlineDeta
           const child = dom && [...plugin.inlineViews].find(item => dom.contains(item.dom));
           if (child) {
             event.preventDefault();
-            child.dispatch({ selection: { anchor: down ? 0 : child.state.doc.length }, scrollIntoView: true });
-            child.focus();
+            transfer(view, child, down ? 1 : child.state.doc.lines, !down);
             return true;
           }
         }

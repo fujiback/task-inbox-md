@@ -154,3 +154,12 @@ InboxのLive Previewでは、チェックボックスとタスクIDの間に視�
 - **WHEN** 詳細内のタスクを操作した後、Inboxにフォーカスを移す
 - **THEN** 詳細の以前のカーソル行にあるインライン属性は表示されない
 - **AND** 詳細にフォーカスを戻すと選択行の属性を編集できる
+
+### Requirement: Inboxのタスク名の太字表示
+
+InboxのLive Previewにあるタスク名は太字で表示し、Markdownを変更しない（MUST）。
+
+#### Scenario: 詳細内とInboxを表示する
+
+- **WHEN** Inboxと詳細欄のタスクを表示する
+- **THEN** Inboxのタスク名は太字になり、詳細欄のタスク名は従来の表示を維持する
