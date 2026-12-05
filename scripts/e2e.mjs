@@ -485,9 +485,101 @@ try {
   await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '仕事-9: タスクの詳細');
   console.log('PASS: existing details reopen together and ArrowDown/ArrowUp enter the correct detail');
   await page.evaluate(async path => {
+    const leaf = app.workspace.getLeaf('split', 'vertical');
+    await leaf.openFile(app.vault.getFileByPath(path), { state: { mode: 'source' } });
+    leaf.view.editor.replaceRange('extra: 保持\n', { line: 1, ch: 0 });
+    const second = app.workspace.getLeaf('split', 'vertical');
+    await second.openFile(app.vault.getFileByPath(path), { state: { mode: 'source' } });
+  }, detailPath);
+  await memo.click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.insertText(' インラインから追記');
+  await page.waitForFunction(path => {
+    const leaves = app.workspace.getLeavesOfType('markdown').filter(l => l.view.file?.path === path);
+    return leaves.length === 2 && leaves.every(leaf => leaf.view.editor.getValue().includes('インラインから追記') && leaf.view.editor.getValue().includes('extra: 保持'));
+  }, detailPath);
+  await page.evaluate(path => {
+    const editor = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === path).view.editor;
+    const line = editor.lastLine();
+    editor.replaceRange('\n別ペインから追記', { line, ch: editor.getLine(line).length });
+  }, detailPath);
+  await page.waitForFunction(() => document.querySelector('.taskinbox-detail[data-detail-id="仕事-9"] .cm-content').innerText.includes('別ペインから追記'));
+  await page.evaluate(async path => {
+    const leaf = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === path);
+    await leaf.view.setState({ ...leaf.view.getState(), mode: 'preview' }, {});
+  }, detailPath);
+  await memo.focus();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.insertText(' プレビューペイン');
+  await page.waitForFunction(path => {
+    const leaves = app.workspace.getLeavesOfType('markdown').filter(l => l.view.file?.path === path);
+    return leaves.some(leaf => leaf.view.getMode() === 'source' && leaf.view.editor.getValue().includes('プレビューペイン'))
+      && leaves.some(leaf => leaf.view.getMode() === 'preview' && leaf.view.containerEl.textContent.includes('プレビューペイン'));
+  }, detailPath);
+  await page.evaluate(path => app.workspace.getLeavesOfType('markdown').filter(l => l.view.file?.path === path && l.view.getMode() === 'source').forEach(leaf => leaf.detach()), detailPath);
+  await memo.focus();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.insertText(' 閲覧時編集');
+  await page.waitForFunction(path => app.workspace.getLeavesOfType('markdown').some(leaf => leaf.view.file?.path === path && leaf.view.getMode() === 'preview' && leaf.view.containerEl.textContent.includes('閲覧時編集')), detailPath);
+  await page.evaluate(path => app.workspace.getLeavesOfType('markdown').filter(l => l.view.file?.path === path).forEach(leaf => leaf.detach()), detailPath);
+  await detail.getByRole('checkbox', { name: /仕事-10: WIP/ }).waitFor();
+  console.log('PASS: inline and standalone pane edits synchronize in both directions');
+  await memo.focus();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.press('Enter');
+  await cdp.send('Input.imeSetComposition', { text: 'あ', selectionStart: 1, selectionEnd: 1 });
+  await page.waitForFunction(() => {
+    const child = [...app.plugins.plugins['task-inbox-md'].inlineViews].find(view => view.dom.closest('.taskinbox-detail')?.dataset.detailId === '仕事-9');
+    return child.composing;
+  });
+  await detail.getByRole('checkbox', { name: /仕事-10: WIP/ }).waitFor();
+  assert.doesNotMatch(await detail.innerText(), /\[created::|\[started::/);
+  await cdp.send('Input.insertText', { text: 'あ' });
+  await page.waitForFunction(() => {
+    const child = [...app.plugins.plugins['task-inbox-md'].inlineViews].find(view => view.dom.closest('.taskinbox-detail')?.dataset.detailId === '仕事-9');
+    return !child.composing;
+  });
+  console.log('PASS: IME composition on another line keeps task decorations');
+  await page.evaluate(async () => {
+    const plugin = app.plugins.plugins['task-inbox-md'];
+    const leaf = app.workspace.getLeaf('split', 'vertical');
+    await leaf.openFile(app.vault.getFileByPath('Tasks/仕事-8 追加.md'), { state: { mode: 'source' } });
+    plugin.testProcessOpen = plugin.service.io.processOpen;
+    plugin.service.io.processOpen = async (...args) => {
+      await new Promise(resolve => { plugin.releaseOpenWrite = resolve; });
+      return plugin.testProcessOpen(...args);
+    };
+  });
+  const otherMemo = anotherDetail.getByRole('textbox', { name: '仕事-8: タスクの詳細' });
+  await otherMemo.click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.insertText('未保存ローカル');
+  await page.waitForFunction(() => typeof app.plugins.plugins['task-inbox-md'].releaseOpenWrite === 'function');
+  await page.evaluate(() => {
+    const plugin = app.plugins.plugins['task-inbox-md'];
+    const editor = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === 'Tasks/仕事-8 追加.md').view.editor;
+    const line = editor.lastLine(); editor.replaceRange('別ペイン優先', { line, ch: editor.getLine(line).length });
+    plugin.releaseOpenWrite();
+  });
+  await anotherDetail.getByRole('status').getByText(/未保存.*本文が変更/).waitFor();
+  await page.waitForFunction(() => document.querySelector('.taskinbox-detail[data-detail-id="仕事-8"] .cm-content').innerText.includes('未保存ローカル'));
+  const conflictingPane = await page.evaluate(() => app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === 'Tasks/仕事-8 追加.md').view.editor.getValue());
+  assert.match(conflictingPane, /別ペイン優先/);
+  assert.doesNotMatch(conflictingPane, /未保存ローカル/);
+  await page.evaluate(() => {
+    const plugin = app.plugins.plugins['task-inbox-md'];
+    plugin.service.io.processOpen = plugin.testProcessOpen;
+    delete plugin.testProcessOpen; delete plugin.releaseOpenWrite;
+    app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === 'Tasks/仕事-8 追加.md').detach();
+  });
+  console.log('PASS: concurrent edits retain both the standalone buffer and the unsaved inline draft');
+  await page.waitForFunction(async path => (await app.vault.read(app.vault.getFileByPath(path))).endsWith('あ'), detailPath);
+  await page.evaluate(async path => {
     const file = app.vault.getFileByPath(path);
     await app.vault.process(file, current => `${current}\n別の場所で更新\n`);
   }, detailPath);
+  await memo.focus();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '仕事-9: タスクの詳細');
   await page.keyboard.press('Control+End');
   await page.keyboard.insertText('未保存の入力');
   await detail.getByRole('status').getByText(/未保存.*本文が変更/).waitFor();

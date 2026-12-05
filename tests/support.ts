@@ -23,6 +23,7 @@ export class MemoryIO implements TaskIO {
     if (current === undefined) throw new Error('Missing file');
     const changed = update(current); this.files.set(path, changed); this.afterWrite?.(); return changed;
   }
+  async processOpen(path: string, update: (text: string) => string) { return this.process(path, update); }
   async saveJournal(records: Journal[]) { this.records = structuredClone(records); }
   notice(message: string) { this.notices.push(message); }
 }
