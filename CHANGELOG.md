@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.5 - 2026-12-05
+
+- fix: hide empty inline details until opened (#25)
+
 ## 0.3.4 - 2026-12-05
 
 - 別ペインとの詳細本文同期とIME表示を修正 (#23)
