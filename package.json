@@ -1,6 +1,6 @@
 {
   "name": "task-inbox-md",
-  "version": "0.3.5",
+  "version": "1.0.0",
   "type": "module",
   "private": true,
   "packageManager": "npm@11.6.2",
