@@ -235,7 +235,10 @@ export function createTaskExtension(plugin: TaskInboxPlugin, inline?: InlineDeta
       plugin.contextTarget = task && info.editor ? { editor: info.editor, path: model.path, id: task.id, time: Date.now() } : undefined;
       return false;
     },
-    compositionend(_event, view) { setTimeout(() => { if (views.has(view)) view.dispatch({ effects: refreshEffect.of(null) }); }, 0); return false; },
+    compositionend(_event, view) {
+      if (scope(view.state).kind) setTimeout(() => { if (views.has(view) && scope(view.state).kind) view.dispatch({ effects: refreshEffect.of(null) }); }, 0);
+      return false;
+    },
   });
   const extensions = [parsed, tracking, Prec.highest(enter), Prec.highest(viewPlugin), Prec.highest(events)];
   if (inline) return extensions;
@@ -361,9 +364,10 @@ export function createTaskExtension(plugin: TaskInboxPlugin, inline?: InlineDeta
   });
   const reconcile = ViewPlugin.fromClass(class {
     scheduled = false;
-    constructor(readonly view: EditorView) { this.schedule(); }
+    constructor(readonly view: EditorView) { if (scope(view.state).inbox) this.schedule(); }
     update(update: ViewUpdate) {
-      if (update.docChanged || update.transactions.some(t => t.effects.some(e => e.is(refreshEffect)))) this.schedule();
+      if (scope(update.state).inbox && (update.docChanged || update.startState.field(parsed) !== update.state.field(parsed)
+        || update.transactions.some(t => t.effects.some(e => e.is(refreshEffect))))) this.schedule();
     }
     schedule() {
       if (this.scheduled) return;
@@ -393,6 +397,7 @@ export function createTaskExtension(plugin: TaskInboxPlugin, inline?: InlineDeta
   });
   const detailKey = EditorView.domEventHandlers({
     keydown(event, view) {
+      if (!scope(view.state).inbox) return false;
       if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && view.hasFocus
         && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey
         && !event.isComposing && event.keyCode !== 229 && !view.compositionStarted) {
