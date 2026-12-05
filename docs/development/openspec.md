@@ -61,10 +61,10 @@ Changeを作らず、必要に応じてexploreで整理する。
 3. 次の表から現在の段階に必要な公式Skillだけを読み、その手順に従う。
    判断に迷う場合は標準の`openspec` Skillで次の操作を選ぶ。
 
-新しいChangeの名前は `YYYYMMDD-<intent>` とする。日付は作成日の日本時間、
-intentは小文字英数字のkebab-caseとする（例: `20261205-implement-markdown-task-plugin`）。
-日をまたいで実装を続けても作成日は変えない。既存のArchiveは改名しない。
-標準archiveが追加する `YYYY-MM-DD-` は完了日であり、作成日の接頭辞と併存する。
+新しいChangeの名前は作成日を付けず、目的を表す小文字英数字のkebab-caseとする
+（例: `implement-markdown-task-plugin`）。標準archiveは完了時に日付を付け、
+`YYYY-MM-DD-<change>` 形式で保存する。
+なお、Change名が既に `YYYY-MM-DD-` で始まる場合、標準archiveは日付を追加しない。
 
 | 段階 | 標準Skill | 成果 |
 | --- | --- | --- |

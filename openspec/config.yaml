@@ -7,7 +7,7 @@ context: |
   Markdownを正本とし、CodeMirrorの公開APIでInboxだけを装飾する。
   Node.jsのテストとQuintのモデル・生成トレースで振る舞いを検証する。
   開発Intent（目的・背景・判断理由）をChangeに蓄積する。
-  新しいChange名は日本時間の作成日を先頭に付けるYYYYMMDD-<intent>形式とする。
+  新しいChange名は作成日を付けず、目的を表す小文字英数字のkebab-caseとする。
   成果物の本文は日本語とし、OpenSpecの構造見出し、SHALL/MUST、WHEN/THENなどの
   構文キーワード、識別子、コマンドは原表記を保つ。
   標準coreワークフローとspec-driven Schemaを使い、独自Schemaや独自Skillは作らない。
