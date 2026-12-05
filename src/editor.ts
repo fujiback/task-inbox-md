@@ -11,6 +11,7 @@ import type { Task, Metadata } from './core/tasks.ts';
 import type TaskInboxPlugin from './main.ts';
 import type { TaskDocument } from './core/service.ts';
 import { validColor } from './settings.ts';
+import { exposeSelection, leavesDetail } from './core/inline-navigation.ts';
 import type { InlineDetailDraft } from './inline-detail.ts';
 
 export const refreshEffect = StateEffect.define<null>();
@@ -161,8 +162,8 @@ export function createTaskExtension(plugin: TaskInboxPlugin, inline?: InlineDeta
     for (const task of model.tasks) {
       if (!view.visibleRanges.some(r => r.from <= task.to && r.to >= task.from)) continue;
       if (!task.status) continue;
-      const selectedLine = view.state.selection.ranges.some(r => r.from <= task.to && r.to >= task.from);
-      const selectedMarker = view.state.selection.ranges.some(r => r.from <= task.markerFrom + 2 && r.to >= task.markerFrom - 1);
+      const selectedLine = exposeSelection(view.hasFocus, view.state.selection.ranges.some(r => r.from <= task.to && r.to >= task.from));
+      const selectedMarker = exposeSelection(view.hasFocus, view.state.selection.ranges.some(r => r.from <= task.markerFrom + 2 && r.to >= task.markerFrom - 1));
       ranges.push(Decoration.line({ class: `taskinbox-line taskinbox-status-${task.status.toLowerCase()}` }).range(task.from));
       const attributes: Record<string, string> = { 'data-taskinbox-id': task.id };
       if (model.inbox) attributes.title = 'Shift+Enterで詳細を編集 / Ctrl/Cmd + クリックで別タブに開く';
@@ -182,7 +183,7 @@ export function createTaskExtension(plugin: TaskInboxPlugin, inline?: InlineDeta
     view: EditorView;
     constructor(view: EditorView) { this.view = view; views.add(view); this.decorations = decorations(view); }
     update(update: ViewUpdate) {
-      if (update.docChanged || update.selectionSet || update.viewportChanged || update.startState.field(parsed) !== update.state.field(parsed)
+      if (update.docChanged || update.selectionSet || update.viewportChanged || update.focusChanged || update.startState.field(parsed) !== update.state.field(parsed)
         || update.transactions.some(t => t.effects.some(e => e.is(refreshEffect)))) this.decorations = decorations(update.view);
     }
     destroy() { views.delete(this.view); }
@@ -268,6 +269,22 @@ export function createTaskExtension(plugin: TaskInboxPlugin, inline?: InlineDeta
       dom.append(close, status);
       dom.addEventListener('keydown', event => {
         if (event.key === 'Escape' && !event.isComposing && !child.compositionStarted) { event.preventDefault(); parent.focus(); }
+        if (event.key === 'ArrowDown' && child.hasFocus) {
+          const selection = child.state.selection;
+          const finalVisualLine = child.moveToLineBoundary(selection.main, true, true).head === child.state.doc.length;
+          if (leavesDetail(selection.ranges.length, selection.main.empty, finalVisualLine,
+            event.shiftKey || event.altKey || event.ctrlKey || event.metaKey,
+            event.isComposing || event.keyCode === 229 || child.compositionStarted)) {
+            const matches = parent.state.field(parsed).tasks.filter(task => task.id === id && task.status);
+            if (matches.length === 1) {
+              const line = parent.state.doc.lineAt(matches[0].to);
+              const next = line.number < parent.state.doc.lines ? parent.state.doc.line(line.number + 1).from : line.to;
+              event.preventDefault();
+              parent.dispatch({ selection: { anchor: next }, scrollIntoView: true });
+              parent.focus();
+            }
+          }
+        }
         event.stopPropagation();
       });
       return dom;

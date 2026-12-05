@@ -344,6 +344,46 @@ try {
   await detail.getByRole('checkbox', { name: /仕事-10/ }).waitFor();
   await detail.getByRole('checkbox', { name: /仕事-10/ }).click();
   await detail.getByRole('checkbox', { name: /仕事-10: WIP/ }).waitFor();
+  await detail.getByText('確認する', { exact: false }).click();
+  await page.waitForFunction(() => {
+    const view = [...app.plugins.plugins['task-inbox-md'].inlineViews][0];
+    return view.hasFocus && view.state.doc.lineAt(view.state.selection.main.head).text.includes('仕事-10');
+  });
+  assert.match(await detail.innerText(), /\[created::/);
+  await focusParentTask();
+  await page.waitForFunction(() => ![...app.plugins.plugins['task-inbox-md'].inlineViews][0].hasFocus);
+  await page.waitForFunction(() => !/\[created::|\[started::/.test(document.querySelector('.taskinbox-detail').innerText));
+  assert.doesNotMatch(await detail.innerText(), /\[created::|\[started::/);
+  await memo.click();
+  await page.evaluate(() => {
+    const view = [...app.plugins.plugins['task-inbox-md'].inlineViews][0];
+    view.dom.style.width = '75px'; view.dispatch({ selection: { anchor: 0 } }); view.requestMeasure(); view.focus();
+  });
+  await page.waitForFunction(() => {
+    const view = [...app.plugins.plugins['task-inbox-md'].inlineViews][0];
+    return view.moveToLineBoundary(view.state.selection.main, true, true).head < view.state.doc.line(1).to;
+  });
+  await page.keyboard.press('ArrowDown');
+  assert.ok(await memo.evaluate(element => element === document.activeElement), 'a wrapped visual line must stay in the detail editor');
+  await page.evaluate(() => {
+    const view = [...app.plugins.plugins['task-inbox-md'].inlineViews][0];
+    view.dom.style.width = ''; view.requestMeasure(); view.dispatch({ selection: { anchor: 0 } }); view.focus();
+  });
+  await page.keyboard.press('ArrowDown');
+  assert.ok(await memo.evaluate(element => element === document.activeElement));
+  await page.keyboard.press('Control+End');
+  await page.keyboard.press('Shift+ArrowDown');
+  assert.ok(await memo.evaluate(element => element === document.activeElement));
+  await page.keyboard.press('Control+End');
+  const beforeMove = await source();
+  await page.keyboard.press('ArrowDown');
+  await page.waitForFunction(() => {
+    const parent = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === 'Inbox.md').view.editor;
+    const line = parent.getValue().split('\n').findIndex(text => text.includes('仕事-9 日本語の新タスク'));
+    return parent.hasFocus() && parent.getCursor().line === line + 1;
+  });
+  assert.equal(await source(), beforeMove);
+  console.log('PASS: unfocused task metadata is hidden and ArrowDown exits the final detail line');
   await page.waitForFunction(async path => {
     const file = app.vault.getFileByPath(path);
     return (await app.vault.read(file)).includes('[/] 仕事-10 確認する');
