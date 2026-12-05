@@ -2,7 +2,7 @@
 
 ## 目的と境界
 
-Markdownの自由な編集を保ち、InboxのLive Previewだけにタスクの操作を加えます。
+Markdownの自由な編集を保ち、Inboxと詳細ノートのLive Previewにタスクの操作を加えます。
 デスクトップ版を対象とし、通常のMarkdownエディタを使用します。
 既存のプロジェクト規約・OpenSpecの判断履歴と、この文書を併せて参照してください。
 
@@ -27,6 +27,7 @@ flowchart LR
 | `src/core/frontmatter.ts` | YAML構文木による既知キーの更新、本文と未知属性の保持 |
 | `src/core/service.ts` | 共通保存、再検証、排他、詳細昇格と移動の復旧 |
 | `src/editor.ts` | エディタ自身の適用範囲、解析結果の再利用、DecorationとshowPanel |
+| `src/inline-detail.ts` | Inbox内での本文編集の保存順と未保存入力の保持 |
 | `src/main.ts` | Obsidianとの接続、索引、コマンド、設定・journalの保存 |
 | `src/settings.ts` / `src/dialogs.ts` | 設定画面、期限・ラベル・状態選択 |
 | `models/` / `tests/mbt/` | 独立した設計モデルと実装トレース比較 |
@@ -42,6 +43,9 @@ editorInfoFieldとeditorLivePreviewFieldで各ペインを判定し、対象外�
 ファイル読み込み・Widget・パネルを生成しません。全文解析は文書変更時に行い、
 選択・スクロール・時刻の更新には解析結果を再利用します。
 非同期I/Oは描画に入れず、Tasks内の索引とイベントで更新するキャッシュを使います。
+
+Inboxではタスク行の直下に本文専用のCodeMirrorを置きます。保存時は読み込んだ本文を照合し、
+プロパティを保持したまま本文だけ更新します。詳細内の子タスクはインライン属性を使います。
 
 実機でObsidian標準のチェックボックス置換との重複が判明したため、行頭のリスト記号と
 チェック記号を囲む範囲だけをWidgetへ置換します。IDとタイトルはテキストとして残り、

@@ -1,7 +1,8 @@
 import { editorInfoField, editorLivePreviewField } from 'obsidian';
-import { Prec, StateEffect, StateField } from '@codemirror/state';
+import { Prec, StateEffect, StateField, Transaction } from '@codemirror/state';
+import { defaultKeymap, history, historyKeymap, isolateHistory } from '@codemirror/commands';
 import type { EditorState, Extension, Range } from '@codemirror/state';
-import { Decoration, EditorView, ViewPlugin, WidgetType, showPanel } from '@codemirror/view';
+import { Decoration, EditorView, ViewPlugin, WidgetType, keymap, placeholder, showPanel } from '@codemirror/view';
 import type { DecorationSet, ViewUpdate } from '@codemirror/view';
 import { archiveCandidates, dateDisplay, nextStatus, parseTasks } from './core/tasks.ts';
 import { enterCandidate, mapCandidate, confirmedEnter } from './core/auto-assign.ts';
@@ -10,11 +11,33 @@ import type { Task, Metadata } from './core/tasks.ts';
 import type TaskInboxPlugin from './main.ts';
 import type { TaskDocument } from './core/service.ts';
 import { validColor } from './settings.ts';
+import type { InlineDetailDraft } from './inline-detail.ts';
 
 export const refreshEffect = StateEffect.define<null>();
-type Parsed = { path: string; tasks: Task[]; candidates: number; skipped: string[]; active: boolean; prefixes: string };
+type Parsed = { path: string; inbox: boolean; tasks: Task[]; candidates: number; skipped: string[]; active: boolean; prefixes: string };
+type InlineDetail = { path: string; draft: InlineDetailDraft };
 
-export function createTaskExtension(plugin: TaskInboxPlugin): Extension {
+export function createTaskExtension(plugin: TaskInboxPlugin, inline?: InlineDetail): Extension {
+  const views = inline ? plugin.inlineViews : plugin.views;
+  const scope = (state: EditorState) => {
+    const path = inline?.path ?? state.field(editorInfoField, false)?.file?.path ?? '';
+    const kind = inline ? 'detail' : plugin.taskScope(path);
+    const live = Boolean(inline || state.field(editorLivePreviewField, false));
+    return { path, kind, inbox: kind === 'inbox', active: Boolean(kind && live && plugin.settings.enabled) };
+  };
+  const source = (view: EditorView): TaskDocument => {
+    if (inline) {
+      const check = () => { if (!views.has(view)) throw new Error('詳細エディタが閉じられました'); };
+      return { path: inline.path, inlineOnly: true, read: () => { check(); return view.state.doc.toString(); }, change: changes => {
+        check();
+        view.dispatch({ changes: changes.map(c => ({ from: c.from, to: c.to, insert: c.text })),
+          annotations: [Transaction.userEvent.of('input.taskinbox'), isolateHistory.of('full')] });
+      } };
+    }
+    const info = view.state.field(editorInfoField);
+    if (!info.editor) throw new Error('エディタが見つかりません');
+    return plugin.document(info.editor, info);
+  };
   const pending = new WeakMap<EditorView, Set<{ candidate: EnterCandidate | null }>>();
   const tracking = EditorView.updateListener.of(update => {
     if (!update.docChanged) return;
@@ -27,52 +50,45 @@ export function createTaskExtension(plugin: TaskInboxPlugin): Extension {
       if (event.key !== 'Enter' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
         || event.isComposing || event.keyCode === 229 || view.compositionStarted) return;
       const info = view.state.field(editorInfoField, false), selection = view.state.selection;
-      const path = info?.file?.path;
-      if (!plugin.managed(path) || !info?.editor || selection.ranges.length !== 1 || !selection.main.empty) return;
+      const { path, kind } = scope(view.state);
+      if (!kind || (!inline && !info?.editor) || selection.ranges.length !== 1 || !selection.main.empty) return;
+      const available = () => views.has(view) && scope(view.state).kind === kind && scope(view.state).path === path
+        && (inline || view.state.field(editorInfoField, false)?.editor === info?.editor);
       const before = view.state.doc;
       const candidate = enterCandidate(before.toString(), selection.main.head, plugin.settings.knownPrefixes);
       if (!candidate || !path) return;
       setTimeout(() => {
-        const currentInfo = view.state.field(editorInfoField, false);
-        if (!plugin.views.has(view) || !plugin.managed(path) || currentInfo?.file?.path !== path || currentInfo.editor !== info.editor) return;
+        if (!available()) return;
         const after = view.state.doc;
         if (!confirmedEnter(before, after, candidate)) return;
         const item = { candidate: candidate as EnterCandidate | null };
         const items = pending.get(view) ?? new Set<typeof item>();
         items.add(item); pending.set(view, items);
         plugin.run(async () => {
-          try { await plugin.assignAfterEnter(view, path, () => item.candidate); }
+          try { await plugin.assignAfterEnter(source(view), () => available() ? item.candidate : null); }
           finally { items.delete(item); }
         });
       }, 0);
     },
   });
-  const scope = (state: EditorState) => {
-    const path = state.field(editorInfoField, false)?.file?.path ?? '';
-    return { path, active: Boolean(state.field(editorLivePreviewField, false) && plugin.managed(path) && plugin.settings.enabled) };
-  };
   const parse = (state: EditorState): Parsed => {
-    const { path, active } = scope(state);
+    const { path, active, inbox } = scope(state);
     const prefixes = JSON.stringify(plugin.settings.knownPrefixes);
-    if (!active) return { path, active, tasks: [], candidates: 0, skipped: [], prefixes };
+    if (!active) return { path, active, inbox, tasks: [], candidates: 0, skipped: [], prefixes };
     const text = state.doc.toString();
     plugin.count(path, 'taskParse');
-    const tasks = parseTasks(text, plugin.settings.knownPrefixes), plan = archiveCandidates(text, tasks);
-    return { path, active, tasks, candidates: plan.candidates.length, skipped: plan.skipped, prefixes };
+    const tasks = parseTasks(text, plugin.settings.knownPrefixes);
+    const plan = inbox ? archiveCandidates(text, tasks) : { candidates: [], skipped: [] };
+    return { path, active, inbox, tasks, candidates: plan.candidates.length, skipped: plan.skipped, prefixes };
   };
   const parsed = StateField.define<Parsed>({
     create: parse,
     update(value, transaction) {
       const next = scope(transaction.state);
-      if (next.path !== value.path || next.active !== value.active || (next.active && (transaction.docChanged || value.prefixes !== JSON.stringify(plugin.settings.knownPrefixes)))) return parse(transaction.state);
+      if (next.path !== value.path || next.active !== value.active || next.inbox !== value.inbox || (next.active && (transaction.docChanged || value.prefixes !== JSON.stringify(plugin.settings.knownPrefixes)))) return parse(transaction.state);
       return transaction.effects.some(e => e.is(refreshEffect)) ? { ...value } : value;
     },
   });
-  const source = (view: EditorView): TaskDocument => {
-    const info = view.state.field(editorInfoField);
-    if (!info.editor) throw new Error('エディタが見つかりません');
-    return plugin.document(info.editor, info);
-  };
   class Checkbox extends WidgetType {
     task: Task; path: string;
     constructor(task: Task, path: string) { super(); this.task = task; this.path = path; }
@@ -97,9 +113,9 @@ export function createTaskExtension(plugin: TaskInboxPlugin): Extension {
   }
   class Info extends WidgetType {
     task: Task; path: string; metadata: Metadata; diagnostics: string[]; signature: string;
-    constructor(task: Task, path: string) {
+    constructor(task: Task, path: string, inlineOnly: boolean) {
       super(); this.task = task; this.path = path;
-      const resolved = plugin.metadata(task);
+      const resolved = plugin.metadata(task, inlineOnly);
       this.metadata = resolved.metadata; this.diagnostics = resolved.diagnostics;
       this.signature = JSON.stringify([task.id, task.status, resolved, plugin.settings, dateDisplay(this.metadata, task.status!, new Date(), plugin.settings.showCompletedMetadata)]);
     }
@@ -148,26 +164,28 @@ export function createTaskExtension(plugin: TaskInboxPlugin): Extension {
       const selectedLine = view.state.selection.ranges.some(r => r.from <= task.to && r.to >= task.from);
       const selectedMarker = view.state.selection.ranges.some(r => r.from <= task.markerFrom + 2 && r.to >= task.markerFrom - 1);
       ranges.push(Decoration.line({ class: `taskinbox-line taskinbox-status-${task.status.toLowerCase()}` }).range(task.from));
-      ranges.push(Decoration.mark({ class: 'taskinbox-id', attributes: { 'data-taskinbox-id': task.id, title: 'Ctrl/Cmd + クリックで詳細を開く' } }).range(task.idFrom, task.idFrom + task.id.length));
+      const attributes: Record<string, string> = { 'data-taskinbox-id': task.id };
+      if (model.inbox) attributes.title = 'Shift+Enterで詳細を編集 / Ctrl/Cmd + クリックで別タブに開く';
+      ranges.push(Decoration.mark({ class: 'taskinbox-id', attributes }).range(task.idFrom, task.idFrom + task.id.length));
       // Include the list prefix so this range encloses Obsidian's native checkbox replacement.
       // The ID/title stay as document text; selecting the marker exposes the original prefix.
       if (!selectedMarker && !view.composing) ranges.push(Decoration.replace({ widget: new Checkbox(task, model.path) }).range(task.from + task.raw.search(/\S/), task.idFrom));
       if (plugin.settings.hideInlineMetadata && !selectedLine && !view.composing) {
         for (const field of task.fields) ranges.push(Decoration.replace({}).range(field.from, field.to));
       }
-      ranges.push(Decoration.widget({ widget: new Info(task, model.path), side: 1 }).range(task.to));
+      ranges.push(Decoration.widget({ widget: new Info(task, model.path, !model.inbox), side: 1 }).range(task.to));
     }
     return Decoration.set(ranges, true);
   };
   const viewPlugin = ViewPlugin.fromClass(class {
     decorations: DecorationSet;
     view: EditorView;
-    constructor(view: EditorView) { this.view = view; plugin.views.add(view); this.decorations = decorations(view); }
+    constructor(view: EditorView) { this.view = view; views.add(view); this.decorations = decorations(view); }
     update(update: ViewUpdate) {
       if (update.docChanged || update.selectionSet || update.viewportChanged || update.startState.field(parsed) !== update.state.field(parsed)
         || update.transactions.some(t => t.effects.some(e => e.is(refreshEffect)))) this.decorations = decorations(update.view);
     }
-    destroy() { plugin.views.delete(this.view); }
+    destroy() { views.delete(this.view); }
   }, { decorations: value => value.decorations });
   const panel = (view: EditorView) => {
     plugin.count(view.state.field(parsed).path, 'panelCreate');
@@ -193,11 +211,12 @@ export function createTaskExtension(plugin: TaskInboxPlugin): Extension {
     mousedown(event, view) {
       if (!(event.ctrlKey || event.metaKey)) return false;
       const target = (event.target as HTMLElement).closest<HTMLElement>('[data-taskinbox-id]');
-      if (!target || !view.state.field(parsed).active) return false;
+      const model = view.state.field(parsed);
+      if (!target || !model.active || !model.inbox) return false;
       event.preventDefault(); plugin.act(source(view), target.dataset.taskinboxId!, 'open'); return true;
     },
     contextmenu(event, view) {
-      const model = view.state.field(parsed); if (!model.active) return false;
+      const model = view.state.field(parsed); if (!model.active || inline) return false;
       const position = view.posAtCoords({ x: event.clientX, y: event.clientY });
       if (position === null) return false;
       const task = model.tasks.find(t => position >= t.from && position <= t.to);
@@ -205,7 +224,93 @@ export function createTaskExtension(plugin: TaskInboxPlugin): Extension {
       plugin.contextTarget = task && info.editor ? { editor: info.editor, path: model.path, id: task.id, time: Date.now() } : undefined;
       return false;
     },
-    compositionend(_event, view) { setTimeout(() => { if (plugin.views.has(view)) view.dispatch({ effects: refreshEffect.of(null) }); }, 0); return false; },
+    compositionend(_event, view) { setTimeout(() => { if (views.has(view)) view.dispatch({ effects: refreshEffect.of(null) }); }, 0); return false; },
   });
-  return [parsed, tracking, Prec.highest(enter), Prec.highest(viewPlugin), Prec.highest(events), showPanel.compute([parsed], state => state.field(parsed).active ? panel : null)];
+  const extensions = [parsed, tracking, Prec.highest(enter), Prec.highest(viewPlugin), Prec.highest(events)];
+  if (inline) return extensions;
+
+  type OpenDetail = InlineDetail & { id: string; inboxPath: string };
+  const openRequests = new WeakMap<EditorView, object>();
+  const unmountDetailEditor = new WeakMap<HTMLElement, () => void>();
+  const setDetail = StateEffect.define<OpenDetail | null>();
+  const openDetail = StateField.define<OpenDetail | null>({
+    create: () => null,
+    update(value, transaction) {
+      for (const effect of transaction.effects) if (effect.is(setDetail)) return effect.value;
+      return value?.inboxPath === scope(transaction.state).path ? value : null;
+    },
+  });
+  class DetailEditor extends WidgetType {
+    constructor(readonly detail: OpenDetail) { super(); }
+    eq(other: DetailEditor) { return this.detail === other.detail; }
+    toDOM(parent: EditorView) {
+      const doc = parent.dom.ownerDocument;
+      const dom = doc.createElement('div'); dom.className = 'taskinbox-detail';
+      const close = doc.createElement('button'); close.type = 'button'; close.className = 'taskinbox-detail-close';
+      close.textContent = '×'; close.setAttribute('aria-label', `${this.detail.id}: 詳細を閉じる`);
+      const leave = () => { openRequests.delete(parent); parent.focus(); parent.dispatch({ effects: setDetail.of(null) }); };
+      close.addEventListener('click', leave);
+      const status = doc.createElement('div'); status.className = 'taskinbox-error'; status.setAttribute('role', 'status');
+      const { draft, id } = this.detail;
+      const child = new EditorView({ doc: draft.body, parent: dom, extensions: [
+        EditorView.lineWrapping, history(), keymap.of([...defaultKeymap, ...historyKeymap]),
+        placeholder('メモを入力'), EditorView.contentAttributes.of({ 'aria-label': `${id}: タスクの詳細` }),
+        createTaskExtension(plugin, this.detail),
+        EditorView.updateListener.of(update => { if (update.docChanged) draft.edit(update.state.doc.toString()); }),
+      ] });
+      const updateStatus = () => { status.textContent = draft.error; status.hidden = !draft.error; };
+      draft.changed = updateStatus;
+      updateStatus();
+      unmountDetailEditor.set(dom, () => {
+        if (draft.changed === updateStatus) draft.changed = undefined;
+        child.destroy();
+      });
+      dom.append(close, status);
+      dom.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && !event.isComposing && !child.compositionStarted) { event.preventDefault(); parent.focus(); }
+        event.stopPropagation();
+      });
+      return dom;
+    }
+    destroy(dom: HTMLElement) { unmountDetailEditor.get(dom)?.(); }
+  }
+  const detailDecoration = EditorView.decorations.compute([parsed, openDetail], state => {
+    const model = state.field(parsed), detail = state.field(openDetail);
+    if (!model.active || !model.inbox || !detail) return Decoration.none;
+    const matches = model.tasks.filter(task => task.id === detail.id && task.status);
+    if (matches.length !== 1) return Decoration.none;
+    return Decoration.set([Decoration.widget({ widget: new DetailEditor(detail), block: true, side: 1 }).range(matches[0].to)]);
+  });
+  const detailKey = EditorView.domEventHandlers({
+    keydown(event, view) {
+      if (event.key !== 'Enter' || !event.shiftKey || event.ctrlKey || event.metaKey || event.altKey
+        || event.isComposing || event.keyCode === 229 || view.compositionStarted) return false;
+      const model = view.state.field(parsed), selection = view.state.selection;
+      if (!model.active || !model.inbox || selection.ranges.length !== 1 || !selection.main.empty) return false;
+      const task = model.tasks.find(t => t.status && selection.main.head >= t.from && selection.main.head <= t.to);
+      if (!task) return false;
+      event.preventDefault();
+      if (event.repeat) return true;
+      const request = {};
+      openRequests.set(view, request);
+      const current = view.state.field(openDetail);
+      const focus = () => view.contentDOM.querySelector<HTMLElement>('.taskinbox-detail .cm-content')?.focus();
+      if (current?.id === task.id) { focus(); return true; }
+      plugin.run(async () => {
+        const detail = await plugin.inlineDetail(view, source(view), task.id);
+        if (openRequests.get(view) !== request || !views.has(view) || scope(view.state).path !== model.path) return;
+        const latest = view.state.field(parsed).tasks.find(t => t.id === task.id);
+        if (!latest) return;
+        const head = view.state.selection.main.head;
+        const shouldFocus = view.hasFocus && head >= latest.from && head <= latest.to;
+        view.dispatch({ effects: setDetail.of({ ...detail, id: task.id, inboxPath: model.path }) });
+        if (shouldFocus) focus();
+      });
+      return true;
+    },
+  });
+  return [...extensions, openDetail, detailDecoration, Prec.highest(detailKey), showPanel.compute([parsed], state => {
+    const model = state.field(parsed);
+    return model.active && model.inbox ? panel : null;
+  })];
 }

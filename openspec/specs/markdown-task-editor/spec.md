@@ -25,7 +25,7 @@ Create TaskとAssign Task IDはVault内の既存IDとの衝突を検査し、cre
 
 ### Requirement: 対象エディタ限定の非永続UI
 
-プラグインは既定でInboxのLive Previewだけを装飾し、エディタ自身のファイルから適用範囲を判断する（MUST）。
+プラグインはInboxおよび詳細ノートのLive Previewを装飾し、エディタ自身のファイルから適用範囲を判断する（MUST）。
 IDとタイトルを編集可能なテキストとして保持し、補助情報をMarkdownへ保存しない（MUST）。
 
 #### Scenario: 別ペインとSource Mode
@@ -70,7 +70,7 @@ RibbonとOpen Inboxコマンドは通常エディタを開き、既存タブを�
 
 ### Requirement: InboxのEnterでタスクIDを付ける
 
-設定されたInboxで、タイトルのあるIDなしチェックリスト行の末尾でEnterを押し、通常の改行が行われた場合、プラグインはその行にVault内で一意なIDとcreatedを付与しなければならない（MUST）。
+設定されたInboxまたは詳細ノートで、タイトルのあるIDなしチェックリスト行の末尾でEnterを押し、通常の改行が行われた場合、プラグインはその行にVault内で一意なIDとcreatedを付与しなければならない（MUST）。
 
 #### Scenario: 日本語のチェックリストを入力する
 
@@ -79,7 +79,7 @@ RibbonとOpen Inboxコマンドは通常エディタを開き、既存タブを�
 
 #### Scenario: 対象外の入力
 
-- **WHEN** 他のファイル、空のチェックリスト、ID付きの行、コードやFrontmatter内、IME変換中、行の途中でEnterを押す
+- **WHEN** 対象外のファイル、空のチェックリスト、ID付きの行、コードやFrontmatter内、IME変換中、行の途中でEnterを押す
 - **THEN** IDを自動付与せず、通常のエディタ操作を維持する
 
 #### Scenario: 非同期採番中の変更
@@ -133,3 +133,14 @@ InboxのLive Previewでは、チェックボックスとタスクIDの間に視�
 - **WHEN** 利用者がInboxのタスクをLive Previewで見る
 - **THEN** チェックボックスとIDの間が空き、両者を区別できる
 - **AND** 元のMarkdownと選択・編集操作は保たれる
+
+### Requirement: 詳細ノート内のタスク
+
+詳細ノートの本文は、Inboxでの本文編集時と詳細ノートのLive Previewでタスク表示とEnterによる採番を提供する（MUST）。
+詳細内のタスクはインライン属性を使い、追加の詳細ノートへの昇格を提供しない（MUST）。
+
+#### Scenario: 詳細にチェックリストを追加する
+
+- **WHEN** 詳細の本文でタイトルのあるチェックリスト行を入力し、行末でEnterを押す
+- **THEN** 一意のIDとcreatedが付いて、チェックボックス、状態と補助情報がInboxと同様に表示される
+- **AND** Shift+EnterやIDのCtrl/Cmdクリックで追加の詳細ノートは作成されない
