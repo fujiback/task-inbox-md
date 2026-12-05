@@ -1,9 +1,11 @@
 # TaskInbox.md
 
-**Org-mode inspired, Markdown-native task management.**
+**An Obsidian plugin for Org-mode inspired, Markdown-native task management.**
 
 標準Markdownを直接編集しながら使う、Obsidianデスクトップ用プラグインです。
 行順が優先順位、見出しがグループです。専用ビューやコードブロックは不要です。
+
+![TaskInbox.mdのInboxに英語のタスク一覧と詳細を表示した画面](docs/images/task-inbox-screenshot.png)
 
 ## 導入
 
