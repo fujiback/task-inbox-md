@@ -4,7 +4,7 @@ import type { EditorState, Extension, Range } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType, showPanel } from '@codemirror/view';
 import type { DecorationSet, ViewUpdate } from '@codemirror/view';
 import { archiveCandidates, dateDisplay, nextStatus, parseTasks } from './core/tasks.ts';
-import { enterCandidate, mapCandidate } from './core/auto-assign.ts';
+import { enterCandidate, mapCandidate, confirmedEnter } from './core/auto-assign.ts';
 import type { EnterCandidate } from './core/auto-assign.ts';
 import type { Task, Metadata } from './core/tasks.ts';
 import type TaskInboxPlugin from './main.ts';
@@ -36,9 +36,7 @@ export function createTaskExtension(plugin: TaskInboxPlugin): Extension {
         const currentInfo = view.state.field(editorInfoField, false);
         if (!plugin.views.has(view) || !plugin.managed(path) || currentInfo?.file?.path !== path || currentInfo.editor !== info.editor) return;
         const after = view.state.doc;
-        if (after.lines !== before.lines + 1 || after.length <= candidate.to
-          || after.sliceString(0, candidate.to) !== before.sliceString(0, candidate.to)
-          || after.sliceString(candidate.to, candidate.to + 1) !== '\n') return;
+        if (!confirmedEnter(before, after, candidate)) return;
         const item = { candidate: candidate as EnterCandidate | null };
         const items = pending.get(view) ?? new Set<typeof item>();
         items.add(item); pending.set(view, items);
