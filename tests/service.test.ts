@@ -57,6 +57,16 @@ test('detail names keep useful text, sanitize unsafe characters and reuse legacy
   assert.equal(await empty.service.open(await empty.service.capture(empty.doc, 'TASK-4')), 'Tasks/TASK-4.md');
 });
 
+test('historical and current prefixes work in details and archive', async () => {
+  const { io, doc, service } = setup('- [x] 仕事-1 完了\n- [ ] TASK-2 旧タスク\n');
+  service.prefixes = ['TASK', '仕事'];
+  assert.equal(await service.open(await service.capture(doc, '仕事-1')), 'Tasks/仕事-1 完了.md');
+  assert.equal((await service.capture(doc, '仕事-1')).detail?.path, 'Tasks/仕事-1 完了.md');
+  assert.equal((await service.archive(doc)).moved, 1);
+  assert.match(io.files.get('Done.md')!, /仕事-1/);
+  assert.match(doc.text, /TASK-2/);
+});
+
 test('metadata context follows row movement and rejects stale values, duplicate IDs and external conflicts', async () => {
   const { io, doc, service } = setup();
   const snapshot = await service.capture(doc, 'TASK-1'); doc.text = '# Moved\n' + doc.text;

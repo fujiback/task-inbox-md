@@ -284,6 +284,37 @@ try {
   assert.match(normalText, /- \[ \] 他のノート/);
   assert.doesNotMatch(normalText, /TASK-\d+ 他のノート/);
   console.log('PASS: Source Mode is supported and other notes are not auto-numbered');
+  await page.evaluate(async () => {
+    await app.vault.create('Existing-prefix.md', '---\nid: 仕事-7\n---\n');
+    await app.plugins.plugins['task-inbox-md'].openInbox();
+  });
+  await page.getByRole('button', { name: 'TaskInbox.mdの設定を開く' }).click();
+  const prefixSetting = page.locator('.setting-item').filter({ hasText: 'タスクIDの接頭辞' });
+  await prefixSetting.locator('input').fill('不正 / 値');
+  await prefixSetting.getByRole('button', { name: '保存' }).click();
+  await page.getByText('接頭辞に空白、ファイル名やMarkdownに使えない文字、先頭のドットは使用できません。').waitFor();
+  await prefixSetting.locator('input').fill('仕事');
+  await prefixSetting.getByRole('button', { name: '保存' }).click();
+  await page.waitForFunction(() => app.plugins.plugins['task-inbox-md'].settings.idPrefix === '仕事');
+  await page.keyboard.press('Escape');
+  await page.locator('.modal-container').waitFor({ state: 'hidden' });
+  await page.evaluate(() => app.commands.executeCommandById('task-inbox-md:create-task'));
+  await waitSource('仕事-8');
+  await page.evaluate(async () => {
+    await app.plugins.disablePlugin('task-inbox-md');
+    await app.plugins.enablePlugin('task-inbox-md');
+  });
+  await page.waitForFunction(() => app.plugins.plugins['task-inbox-md']?.settings.idPrefix === '仕事');
+  await page.getByRole('checkbox', { name: /仕事-8/ }).waitFor();
+  await page.locator('.taskinbox-checkbox[data-task-id="TASK-1"]').waitFor();
+  await page.evaluate(() => {
+    const editor = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === 'Inbox.md').view.editor;
+    const last = editor.lastLine(); editor.replaceRange('\n- [ ] 日本語の新タスク', { line: last, ch: editor.getLine(last).length });
+    editor.setCursor({ line: editor.lastLine(), ch: editor.getLine(editor.lastLine()).length }); editor.focus();
+  });
+  await page.keyboard.press('Enter');
+  await waitSource('仕事-9 日本語の新タスク');
+  console.log('PASS: configurable prefix validation, collision avoidance and reload compatibility');
   assert.deepEqual(runtimeErrors, [], 'Unexpected renderer/console errors');
 } catch (error) {
   console.error(launchLog);

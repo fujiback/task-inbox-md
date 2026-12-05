@@ -12,7 +12,7 @@ import type { TaskDocument } from './core/service.ts';
 import { validColor } from './settings.ts';
 
 export const refreshEffect = StateEffect.define<null>();
-type Parsed = { path: string; tasks: Task[]; candidates: number; skipped: string[]; active: boolean };
+type Parsed = { path: string; tasks: Task[]; candidates: number; skipped: string[]; active: boolean; prefixes: string };
 
 export function createTaskExtension(plugin: TaskInboxPlugin): Extension {
   const pending = new WeakMap<EditorView, Set<{ candidate: EnterCandidate | null }>>();
@@ -30,7 +30,7 @@ export function createTaskExtension(plugin: TaskInboxPlugin): Extension {
       const path = info?.file?.path;
       if (!plugin.managed(path) || !info?.editor || selection.ranges.length !== 1 || !selection.main.empty) return;
       const before = view.state.doc;
-      const candidate = enterCandidate(before.toString(), selection.main.head);
+      const candidate = enterCandidate(before.toString(), selection.main.head, plugin.settings.knownPrefixes);
       if (!candidate || !path) return;
       setTimeout(() => {
         const currentInfo = view.state.field(editorInfoField, false);
@@ -55,17 +55,18 @@ export function createTaskExtension(plugin: TaskInboxPlugin): Extension {
   };
   const parse = (state: EditorState): Parsed => {
     const { path, active } = scope(state);
-    if (!active) return { path, active, tasks: [], candidates: 0, skipped: [] };
+    const prefixes = JSON.stringify(plugin.settings.knownPrefixes);
+    if (!active) return { path, active, tasks: [], candidates: 0, skipped: [], prefixes };
     const text = state.doc.toString();
     plugin.count(path, 'taskParse');
-    const tasks = parseTasks(text), plan = archiveCandidates(text, tasks);
-    return { path, active, tasks, candidates: plan.candidates.length, skipped: plan.skipped };
+    const tasks = parseTasks(text, plugin.settings.knownPrefixes), plan = archiveCandidates(text, tasks);
+    return { path, active, tasks, candidates: plan.candidates.length, skipped: plan.skipped, prefixes };
   };
   const parsed = StateField.define<Parsed>({
     create: parse,
     update(value, transaction) {
       const next = scope(transaction.state);
-      if (next.path !== value.path || next.active !== value.active || (next.active && transaction.docChanged)) return parse(transaction.state);
+      if (next.path !== value.path || next.active !== value.active || (next.active && (transaction.docChanged || value.prefixes !== JSON.stringify(plugin.settings.knownPrefixes)))) return parse(transaction.state);
       return transaction.effects.some(e => e.is(refreshEffect)) ? { ...value } : value;
     },
   });

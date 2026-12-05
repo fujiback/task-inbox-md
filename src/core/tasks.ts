@@ -19,7 +19,9 @@ export interface Task {
   invalid: boolean; diagnostics: string[];
 }
 const markdown = parser.configure(GFM);
-const checklist = /^([ \t]*)(?:[-+*]|\d+[.)])\s+\[([^\]])\]\s+(TASK-\d+)(?=\s|$)(.*)$/;
+const checklist = /^([ \t]*)(?:[-+*]|\d+[.)])\s+\[([^\]])\]\s+(\S+-\d+)(?=\s|$)(.*)$/;
+export const validPrefix = (value: string) => Boolean(value) && !/[\s\\/:*?"<>|#[\]^`\x00-\x1f\x7f]/u.test(value) && !value.startsWith('.');
+export const isTaskId = (id: string, prefixes: readonly string[] = ['TASK']) => prefixes.some(prefix => id.startsWith(`${prefix}-`) && /^\d+$/.test(id.slice(prefix.length + 1)));
 const dayNumber = (date: Date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000;
 
 export function parseDate(value: string): { date: Date; dateOnly: boolean } | null {
@@ -46,7 +48,7 @@ export function readValue(key: Key, value: unknown): Metadata[Key] | undefined {
   return value;
 }
 
-export function parseTasks(text: string): Task[] {
+export function parseTasks(text: string, prefixes: readonly string[] = ['TASK']): Task[] {
   const tree = markdown.parse(text);
   const excluded: { from: number; to: number }[] = [];
   const fm = /^(?:\uFEFF)?---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)(?:\r?\n|$)/.exec(text);
@@ -63,7 +65,7 @@ export function parseTasks(text: string): Task[] {
     const to = end < 0 ? text.length : (text[end - 1] === '\r' ? end - 1 : end);
     const raw = text.slice(from, to);
     const match = checklist.exec(raw);
-    if (!match) return;
+    if (!match || !isTaskId(match[3], prefixes)) return;
     const [, indent, marker, id] = match;
     const markerFrom = from + raw.indexOf('[') + 1;
     const idFrom = from + raw.indexOf(id, markerFrom - from + 2);
@@ -213,21 +215,25 @@ export function validatePaths(inbox: string, directory: string, archive: string)
   return { inboxPath, tasksDirectory, archivePath };
 }
 
-export function nextId(ids: Iterable<string>): string {
+export function nextId(ids: Iterable<string>, prefix = 'TASK'): string {
   let maximum = 0n;
-  for (const id of ids) if (/^TASK-\d+$/.test(id)) maximum = BigInt(id.slice(5)) > maximum ? BigInt(id.slice(5)) : maximum;
-  return `TASK-${maximum + 1n}`;
+  if (!validPrefix(prefix)) throw new Error('不正なID接頭辞です');
+  for (const id of ids) if (isTaskId(id.toLowerCase(), [prefix.toLowerCase()])) {
+    const number = BigInt(id.slice(id.lastIndexOf('-') + 1));
+    if (number > maximum) maximum = number;
+  }
+  return `${prefix}-${maximum + 1n}`;
 }
 
-export function assignIdChange(text: string, offset: number, id: string, created: string): Change {
+export function assignIdChange(text: string, offset: number, id: string, created: string, prefixes: readonly string[] = ['TASK']): Change {
   const from = text.lastIndexOf('\n', offset - 1) + 1;
   const newline = text.indexOf('\n', from);
   const to = newline < 0 ? text.length : text[newline - 1] === '\r' ? newline - 1 : newline;
   const raw = text.slice(from, to);
-  if (!/^\s*(?:[-+*]|\d+[.)])\s+\[[^\]]\]\s+/.test(raw) || /\bTASK-\d+\b/.test(raw)) throw new Error('IDなしのチェックリスト行を選択してください');
-  const assigned = raw.replace(/^(\s*(?:[-+*]|\d+[.)])\s+\[[^\]]\]\s+)/, `$1${id} `);
+  if (!/^\s*(?:[-+*]|\d+[.)])\s+\[[^\]]\]\s+/.test(raw) || parseTasks(text, prefixes).some(task => task.from === from)) throw new Error('IDなしのチェックリスト行を選択してください');
+  const assigned = raw.replace(/^(\s*(?:[-+*]|\d+[.)])\s+\[[^\]]\]\s+)/, (_, start: string) => `${start}${id} `);
   const candidate = text.slice(0, from) + assigned + text.slice(to);
-  const task = parseTasks(candidate).find(t => t.from === from && t.id === id);
+  const task = parseTasks(candidate, prefixes).find(t => t.from === from && t.id === id);
   if (!task || task.invalid) throw new Error('コードやFrontmatter内の行・不正な属性にはIDを付与できません');
   return { from, to, text: assigned + (task.metadata.created ? '' : ` [created:: ${created}]`) };
 }
