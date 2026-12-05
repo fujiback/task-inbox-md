@@ -1,7 +1,13 @@
-import type { ChangeDesc } from '@codemirror/state';
+import type { ChangeDesc, Text } from '@codemirror/state';
 import { assignIdChange, parseTasks } from './tasks.ts';
 
 export interface EnterCandidate { from: number; to: number; raw: string }
+
+export function confirmedEnter(before: Text, after: Text, candidate: EnterCandidate): boolean {
+  return after.lines > before.lines && after.length > candidate.to
+    && after.sliceString(0, candidate.to) === before.sliceString(0, candidate.to)
+    && after.sliceString(candidate.to, candidate.to + 1) === '\n';
+}
 
 export function enterCandidate(text: string, offset: number, prefixes: readonly string[] = ['TASK']): EnterCandidate | null {
   if (offset < 0 || offset > text.length) return null;

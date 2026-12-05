@@ -1,7 +1,21 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { EditorState } from '@codemirror/state';
-import { enterCandidate, mapCandidate } from '../src/core/auto-assign.ts';
+import { enterCandidate, mapCandidate, confirmedEnter } from '../src/core/auto-assign.ts';
+
+test('accepts a confirmed line when further lines were entered before verification', () => {
+  const original = '# Inbox\n- [ ] はじめ';
+  const before = EditorState.create({ doc: original }).doc;
+  const candidate = enterCandidate(original, original.length)!;
+  const after = EditorState.create({ doc: `${original}\n- [ ] 次のタスク\n- [ ] ` }).doc;
+  assert.equal(confirmedEnter(before, after, candidate), true);
+  assert.equal(confirmedEnter(before, before, candidate), false);
+  assert.equal(confirmedEnter(before, EditorState.create({ doc: '# Inbox\n- [ ] 変更\n' }).doc, candidate), false);
+  assert.equal(confirmedEnter(before, EditorState.create({ doc: `${original}追記\n` }).doc, candidate), false);
+  const beforeFollowing = EditorState.create({ doc: `${original}\n既存の次行` }).doc;
+  const changedFollowing = EditorState.create({ doc: `${original}\n既存の次行に追記` }).doc;
+  assert.equal(confirmedEnter(beforeFollowing, changedFollowing, candidate), false);
+});
 
 test('recognizes a complete Japanese checklist only at the end of the line', () => {
   const text = '# Inbox\n- [ ] あああああ';
