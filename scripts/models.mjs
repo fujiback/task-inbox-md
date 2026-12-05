@@ -3,7 +3,7 @@ import { mkdir, readdir, unlink } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 const cli = resolve('node_modules/@informalsystems/quint/dist/src/cli.js');
-for (const model of ['lifecycle', 'archive', 'detail']) {
+for (const model of ['lifecycle', 'archive', 'detail', 'inline_navigation']) {
   const directory = `.cache/traces/${model}`;
   await mkdir(directory, { recursive: true });
   for (const file of await readdir(directory)) {
