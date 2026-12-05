@@ -1,5 +1,18 @@
 # TaskInbox.md 検証記録
 
+## 2026-12-05: Enterによる自動採番
+
+インストール済みObsidianと、実行ごとに新規作成した専用Vault・プロファイルで検証した。
+検証対象Vaultのパスを接続後に照合し、既存Vaultは変更していない。
+
+- Inboxの日本語チェックリストをEnterで確定し、IDとcreatedの付与を確認。
+- 採番を意図的に遅延させ、次の行への連続入力と一意なID、Undo/Redoを確認。
+- 採番待ち中の対象行変更、コードフェンス、Inbox以外では自動採番しないことを確認。
+- InboxのSource Modeと、既存のArchive Completedを含む回帰操作を確認。
+
+日本語文字列は自動入力であり、実IMEの候補変換と確定キーは未検証。
+今回の環境で確認した範囲であり、他のObsidianバージョンや外部プラグインとの組み合わせは未検証。
+
 2026-12-05、日本時間。製品名はTaskInbox.md、操作名はArchive Completed。
 Change名は作成日付きの `20261205-implement-markdown-task-plugin` とする。
 

@@ -4,6 +4,8 @@ import type { EditorState, Extension, Range } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType, showPanel } from '@codemirror/view';
 import type { DecorationSet, ViewUpdate } from '@codemirror/view';
 import { archiveCandidates, dateDisplay, nextStatus, parseTasks } from './core/tasks.ts';
+import { enterCandidate, mapCandidate } from './core/auto-assign.ts';
+import type { EnterCandidate } from './core/auto-assign.ts';
 import type { Task, Metadata } from './core/tasks.ts';
 import type TaskInboxPlugin from './main.ts';
 import type { TaskDocument } from './core/service.ts';
@@ -13,6 +15,40 @@ export const refreshEffect = StateEffect.define<null>();
 type Parsed = { path: string; tasks: Task[]; candidates: number; skipped: string[]; active: boolean };
 
 export function createTaskExtension(plugin: TaskInboxPlugin): Extension {
+  const pending = new WeakMap<EditorView, Set<{ candidate: EnterCandidate | null }>>();
+  const tracking = EditorView.updateListener.of(update => {
+    if (!update.docChanged) return;
+    for (const item of pending.get(update.view) ?? []) {
+      if (item.candidate) item.candidate = mapCandidate(item.candidate, update.changes);
+    }
+  });
+  const enter = EditorView.domEventObservers({
+    keydown(event, view) {
+      if (event.key !== 'Enter' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+        || event.isComposing || event.keyCode === 229 || view.compositionStarted) return;
+      const info = view.state.field(editorInfoField, false), selection = view.state.selection;
+      const path = info?.file?.path;
+      if (!plugin.managed(path) || !info?.editor || selection.ranges.length !== 1 || !selection.main.empty) return;
+      const before = view.state.doc;
+      const candidate = enterCandidate(before.toString(), selection.main.head);
+      if (!candidate || !path) return;
+      setTimeout(() => {
+        const currentInfo = view.state.field(editorInfoField, false);
+        if (!plugin.views.has(view) || !plugin.managed(path) || currentInfo?.file?.path !== path || currentInfo.editor !== info.editor) return;
+        const after = view.state.doc;
+        if (after.lines !== before.lines + 1 || after.length <= candidate.to
+          || after.sliceString(0, candidate.to) !== before.sliceString(0, candidate.to)
+          || after.sliceString(candidate.to, candidate.to + 1) !== '\n') return;
+        const item = { candidate: candidate as EnterCandidate | null };
+        const items = pending.get(view) ?? new Set<typeof item>();
+        items.add(item); pending.set(view, items);
+        plugin.run(async () => {
+          try { await plugin.assignAfterEnter(view, path, () => item.candidate); }
+          finally { items.delete(item); }
+        });
+      }, 0);
+    },
+  });
   const scope = (state: EditorState) => {
     const path = state.field(editorInfoField, false)?.file?.path ?? '';
     return { path, active: Boolean(state.field(editorLivePreviewField, false) && plugin.managed(path) && plugin.settings.enabled) };
@@ -168,5 +204,5 @@ export function createTaskExtension(plugin: TaskInboxPlugin): Extension {
     },
     compositionend(_event, view) { setTimeout(() => { if (plugin.views.has(view)) view.dispatch({ effects: refreshEffect.of(null) }); }, 0); return false; },
   });
-  return [parsed, Prec.highest(viewPlugin), Prec.highest(events), showPanel.compute([parsed], state => state.field(parsed).active ? panel : null)];
+  return [parsed, tracking, Prec.highest(enter), Prec.highest(viewPlugin), Prec.highest(events), showPanel.compute([parsed], state => state.field(parsed).active ? panel : null)];
 }
