@@ -1,7 +1,7 @@
 {
   "id": "task-inbox-md",
   "name": "TaskInbox.md",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "minAppVersion": "1.8.7",
   "description": "Markdown-first tasks with inline states, detail notes, labels, dates and Archive Completed.",
   "author": "fujiback",
