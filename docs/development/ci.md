@@ -6,6 +6,7 @@
 
 - PRの作成、追加commit、再オープン。
 - `main`へのpush。PRマージで更新された場合も含む。
+- バージョンタグのpush時はReleaseワークフローから同じ品質検証を呼び出す。
 
 必須チェックのジョブ名は`quality`とする。
 文書だけの変更も対象に含め、パスによるワークフロー全体のスキップは行わない。
@@ -19,6 +20,7 @@ CIではNode.js 24を使用する。
 | --- | --- | --- |
 | Markdown | markdownlint-cli2 0.24.2 | `npm run lint:md` |
 | 型検査 | TypeScript 7.0.2 | `npm run typecheck` |
+| リリースメタデータ | Node.js | `npm run check:release-version` |
 | 単体・故障注入 | Node.js test runner | `npm test` |
 | モデルの型検査・不変条件 | Quint 0.35.0 | `npm run test:models` |
 | モデルベーステスト | ITFトレースを実装へ再生 | `npm run test:mbt` |

@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    tags: ['*']
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out tagged commit
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Pin npm version
+        run: npm install --global npm@11.6.2 --ignore-scripts
+
+      - name: Install development tools
+        run: npm ci
+
+      - name: Check release tag and metadata
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: npm run check:release-version -- "$RELEASE_TAG"
+
+      - name: Build plugin
+        run: npm run build
+
+      - name: Create and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          files=(dist/task-inbox-md/main.js dist/task-inbox-md/manifest.json dist/task-inbox-md/THIRD_PARTY_NOTICES.txt)
+          if [[ -f dist/task-inbox-md/styles.css ]]; then
+            files+=(dist/task-inbox-md/styles.css)
+          fi
+          gh release create "$RELEASE_TAG" "${files[@]}" --verify-tag --draft --generate-notes
+          gh release edit "$RELEASE_TAG" --draft=false
