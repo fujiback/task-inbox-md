@@ -52,7 +52,7 @@ Obsidianのコミュニティプラグイン設定でTaskInbox.mdを有効にし
    期限はカレンダーで選び、確定するまで保存されません。
 5. IDをCtrl/Cmdクリック、または **Open Task / Materialize Task** で詳細を開きます。
    新規ノート名にはIDとタスク本文が入ります。既存の詳細ノートはそのまま再利用します。
-   初回だけ `Tasks/TASK-番号.md` を生成し、既知の属性をFrontmatterへ移します。
+   初回だけ `Tasks/TASK-番号 タスク本文.md` を生成し、既知の属性をFrontmatterへ移します。
 6. **Archive Completed** で完了した最上位タスクをDoneへ移します。
    未完了の子や曖昧な継続行がある親は残り、理由が通知されます。
 
