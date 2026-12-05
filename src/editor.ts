@@ -1,5 +1,5 @@
 import { editorInfoField, editorLivePreviewField } from 'obsidian';
-import { Prec, StateEffect, StateField, Transaction } from '@codemirror/state';
+import { EditorSelection, Prec, StateEffect, StateField, Transaction } from '@codemirror/state';
 import { defaultKeymap, history, historyKeymap, isolateHistory } from '@codemirror/commands';
 import type { EditorState, Extension, Range } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType, keymap, placeholder, showPanel } from '@codemirror/view';
@@ -12,6 +12,7 @@ import type TaskInboxPlugin from './main.ts';
 import type { TaskDocument } from './core/service.ts';
 import { validColor } from './settings.ts';
 import { exposeSelection, leavesDetail } from './core/inline-navigation.ts';
+import { showDetail } from './core/detail-visibility.ts';
 import type { InlineDetailDraft } from './inline-detail.ts';
 
 export const refreshEffect = StateEffect.define<null>();
@@ -233,12 +234,13 @@ export function createTaskExtension(plugin: TaskInboxPlugin, inline?: InlineDeta
   type OpenDetail = InlineDetail & { id: string; inboxPath: string };
   const openRequests = new WeakMap<EditorView, object>();
   const unmountDetailEditor = new WeakMap<HTMLElement, () => void>();
-  const setDetail = StateEffect.define<OpenDetail | null>();
-  const openDetail = StateField.define<OpenDetail | null>({
-    create: () => null,
+  type DetailState = { opened: Map<string, OpenDetail>; closed: Set<string>; path: string };
+  const setDetails = StateEffect.define<DetailState>();
+  const openDetails = StateField.define<DetailState>({
+    create: () => ({ opened: new Map(), closed: new Set(), path: '' }),
     update(value, transaction) {
-      for (const effect of transaction.effects) if (effect.is(setDetail)) return effect.value;
-      return value?.inboxPath === scope(transaction.state).path ? value : null;
+      for (const effect of transaction.effects) if (effect.is(setDetails)) return effect.value;
+      return value.path === scope(transaction.state).path ? value : { opened: new Map(), closed: new Set(), path: scope(transaction.state).path };
     },
   });
   class DetailEditor extends WidgetType {
@@ -246,10 +248,15 @@ export function createTaskExtension(plugin: TaskInboxPlugin, inline?: InlineDeta
     eq(other: DetailEditor) { return this.detail === other.detail; }
     toDOM(parent: EditorView) {
       const doc = parent.dom.ownerDocument;
-      const dom = doc.createElement('div'); dom.className = 'taskinbox-detail';
+      const dom = doc.createElement('div'); dom.className = 'taskinbox-detail'; dom.dataset.detailId = this.detail.id;
       const close = doc.createElement('button'); close.type = 'button'; close.className = 'taskinbox-detail-close';
       close.textContent = '×'; close.setAttribute('aria-label', `${this.detail.id}: 詳細を閉じる`);
-      const leave = () => { openRequests.delete(parent); parent.focus(); parent.dispatch({ effects: setDetail.of(null) }); };
+      const leave = () => {
+        openRequests.delete(parent); parent.focus();
+        const state = parent.state.field(openDetails), opened = new Map(state.opened), closed = new Set(state.closed);
+        opened.delete(this.detail.id); closed.add(this.detail.id);
+        parent.dispatch({ effects: setDetails.of({ ...state, opened, closed }) });
+      };
       close.addEventListener('click', leave);
       const status = doc.createElement('div'); status.className = 'taskinbox-error'; status.setAttribute('role', 'status');
       const { draft, id } = this.detail;
@@ -291,15 +298,76 @@ export function createTaskExtension(plugin: TaskInboxPlugin, inline?: InlineDeta
     }
     destroy(dom: HTMLElement) { unmountDetailEditor.get(dom)?.(); }
   }
-  const detailDecoration = EditorView.decorations.compute([parsed, openDetail], state => {
-    const model = state.field(parsed), detail = state.field(openDetail);
-    if (!model.active || !model.inbox || !detail) return Decoration.none;
-    const matches = model.tasks.filter(task => task.id === detail.id && task.status);
-    if (matches.length !== 1) return Decoration.none;
-    return Decoration.set([Decoration.widget({ widget: new DetailEditor(detail), block: true, side: 1 }).range(matches[0].to)]);
+  const detailDecoration = EditorView.decorations.compute([parsed, openDetails], state => {
+    const model = state.field(parsed), details = state.field(openDetails);
+    if (!model.active || !model.inbox) return Decoration.none;
+    const ranges: Range<Decoration>[] = [];
+    const counts = new Map<string, number>();
+    for (const task of model.tasks) counts.set(task.id, (counts.get(task.id) ?? 0) + 1);
+    for (const task of model.tasks) {
+      const detail = details.opened.get(task.id);
+      if (detail && task.status && counts.get(task.id) === 1)
+        ranges.push(Decoration.widget({ widget: new DetailEditor(detail), block: true, side: 1 }).range(task.to));
+    }
+    return Decoration.set(ranges, true);
+  });
+  const reconcile = ViewPlugin.fromClass(class {
+    scheduled = false;
+    constructor(readonly view: EditorView) { this.schedule(); }
+    update(update: ViewUpdate) {
+      if (update.docChanged || update.transactions.some(t => t.effects.some(e => e.is(refreshEffect)))) this.schedule();
+    }
+    schedule() {
+      if (this.scheduled) return;
+      this.scheduled = true;
+      queueMicrotask(() => {
+        this.scheduled = false;
+        if (!views.has(this.view)) return;
+        const model = this.view.state.field(parsed), state = this.view.state.field(openDetails);
+        if (!model.active || !model.inbox) return;
+        const opened = new Map<string, OpenDetail>();
+        const counts = new Map<string, number>();
+        for (const task of model.tasks) counts.set(task.id, (counts.get(task.id) ?? 0) + 1);
+        for (const task of model.tasks) {
+          if (!task.status) continue;
+          const previous = state.opened.get(task.id);
+          const resolved = plugin.existingInlineDetail(this.view, task.id);
+          if (!showDetail(Boolean(resolved), state.closed.has(task.id), counts.get(task.id) === 1, Boolean(previous?.draft.dirty))) continue;
+          if (resolved) opened.set(task.id, previous?.path === resolved.path && previous.draft === resolved.draft
+            ? previous : { ...resolved, id: task.id, inboxPath: model.path });
+          else if (previous?.draft.dirty) opened.set(task.id, previous);
+        }
+        if (opened.size !== state.opened.size || [...opened].some(([id, detail]) => state.opened.get(id) !== detail))
+          this.view.dispatch({ effects: setDetails.of({ ...state, path: model.path, opened }) });
+      });
+    }
   });
   const detailKey = EditorView.domEventHandlers({
     keydown(event, view) {
+      if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && view.hasFocus
+        && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey
+        && !event.isComposing && event.keyCode !== 229 && !view.compositionStarted) {
+        const selection = view.state.selection, model = view.state.field(parsed);
+        if (model.active && model.inbox && selection.ranges.length === 1 && selection.main.empty) {
+          const line = view.state.doc.lineAt(selection.main.head), down = event.key === 'ArrowDown';
+          const boundary = view.moveToLineBoundary(selection.main, down, true).head;
+          const edge = view.moveToLineBoundary(EditorSelection.cursor(down ? line.to : line.from), down, true).head;
+          const atBoundary = boundary === edge || selection.main.head === (down ? line.to : line.from);
+          const task = atBoundary ? model.tasks.find(t => {
+            const taskLine = view.state.doc.lineAt(t.from);
+            return down ? taskLine.number === line.number : taskLine.number + 1 === line.number;
+          }) : undefined;
+          const detail = task && view.state.field(openDetails).opened.get(task.id);
+          const dom = detail && Array.from(view.contentDOM.querySelectorAll<HTMLElement>('.taskinbox-detail')).find(el => el.dataset.detailId === detail.id);
+          const child = dom && [...plugin.inlineViews].find(item => dom.contains(item.dom));
+          if (child) {
+            event.preventDefault();
+            child.dispatch({ selection: { anchor: down ? 0 : child.state.doc.length }, scrollIntoView: true });
+            child.focus();
+            return true;
+          }
+        }
+      }
       if (event.key !== 'Enter' || !event.shiftKey || event.ctrlKey || event.metaKey || event.altKey
         || event.isComposing || event.keyCode === 229 || view.compositionStarted) return false;
       const model = view.state.field(parsed), selection = view.state.selection;
@@ -310,9 +378,9 @@ export function createTaskExtension(plugin: TaskInboxPlugin, inline?: InlineDeta
       if (event.repeat) return true;
       const request = {};
       openRequests.set(view, request);
-      const current = view.state.field(openDetail);
-      const focus = () => view.contentDOM.querySelector<HTMLElement>('.taskinbox-detail .cm-content')?.focus();
-      if (current?.id === task.id) { focus(); return true; }
+      const state = view.state.field(openDetails), current = state.opened.get(task.id);
+      const focus = () => Array.from(view.contentDOM.querySelectorAll<HTMLElement>('.taskinbox-detail')).find(el => el.dataset.detailId === task.id)?.querySelector<HTMLElement>('.cm-content')?.focus();
+      if (current) { focus(); return true; }
       plugin.run(async () => {
         const detail = await plugin.inlineDetail(view, source(view), task.id);
         if (openRequests.get(view) !== request || !views.has(view) || scope(view.state).path !== model.path) return;
@@ -320,13 +388,18 @@ export function createTaskExtension(plugin: TaskInboxPlugin, inline?: InlineDeta
         if (!latest) return;
         const head = view.state.selection.main.head;
         const shouldFocus = view.hasFocus && head >= latest.from && head <= latest.to;
-        view.dispatch({ effects: setDetail.of({ ...detail, id: task.id, inboxPath: model.path }) });
+        const state = view.state.field(openDetails), opened = new Map(state.opened), closed = new Set(state.closed);
+        const previous = opened.get(task.id);
+        opened.set(task.id, previous?.path === detail.path && previous.draft === detail.draft
+          ? previous : { ...detail, id: task.id, inboxPath: model.path });
+        closed.delete(task.id);
+        view.dispatch({ effects: setDetails.of({ ...state, path: model.path, opened, closed }) });
         if (shouldFocus) focus();
       });
       return true;
     },
   });
-  return [...extensions, openDetail, detailDecoration, Prec.highest(detailKey), showPanel.compute([parsed], state => {
+  return [...extensions, openDetails, detailDecoration, reconcile, Prec.highest(detailKey), showPanel.compute([parsed], state => {
     const model = state.field(parsed);
     return model.active && model.inbox ? panel : null;
   })];

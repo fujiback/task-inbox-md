@@ -331,9 +331,10 @@ try {
   });
   await focusParentTask();
   await page.keyboard.press('Shift+Enter');
-  const detail = page.locator('.taskinbox-detail');
+  const detail = page.locator('.taskinbox-detail[data-detail-id="仕事-9"]');
   const memo = detail.getByRole('textbox', { name: '仕事-9: タスクの詳細' });
   await memo.waitFor();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '仕事-9: タスクの詳細');
   assert.ok(await memo.evaluate(element => element === document.activeElement));
   assert.ok(await detail.evaluate(element => element.previousElementSibling?.textContent.includes('仕事-9')));
   assert.match(await detailSource(), /^---\nid: 仕事-9\ncreated: .+\n---\n$/);
@@ -346,27 +347,27 @@ try {
   await detail.getByRole('checkbox', { name: /仕事-10: WIP/ }).waitFor();
   await detail.getByText('確認する', { exact: false }).click();
   await page.waitForFunction(() => {
-    const view = [...app.plugins.plugins['task-inbox-md'].inlineViews][0];
+    const view = [...app.plugins.plugins['task-inbox-md'].inlineViews].find(item => item.dom.closest('.taskinbox-detail')?.dataset.detailId === '仕事-9');
     return view.hasFocus && view.state.doc.lineAt(view.state.selection.main.head).text.includes('仕事-10');
   });
   assert.match(await detail.innerText(), /\[created::/);
   await focusParentTask();
-  await page.waitForFunction(() => ![...app.plugins.plugins['task-inbox-md'].inlineViews][0].hasFocus);
-  await page.waitForFunction(() => !/\[created::|\[started::/.test(document.querySelector('.taskinbox-detail').innerText));
+  await page.waitForFunction(() => ![...app.plugins.plugins['task-inbox-md'].inlineViews].find(item => item.dom.closest('.taskinbox-detail')?.dataset.detailId === '仕事-9').hasFocus);
+  await page.waitForFunction(() => !/\[created::|\[started::/.test(document.querySelector('.taskinbox-detail[data-detail-id="仕事-9"]').innerText));
   assert.doesNotMatch(await detail.innerText(), /\[created::|\[started::/);
   await memo.click();
   await page.evaluate(() => {
-    const view = [...app.plugins.plugins['task-inbox-md'].inlineViews][0];
+    const view = [...app.plugins.plugins['task-inbox-md'].inlineViews].find(item => item.dom.closest('.taskinbox-detail')?.dataset.detailId === '仕事-9');
     view.dom.style.width = '75px'; view.dispatch({ selection: { anchor: 0 } }); view.requestMeasure(); view.focus();
   });
   await page.waitForFunction(() => {
-    const view = [...app.plugins.plugins['task-inbox-md'].inlineViews][0];
+    const view = [...app.plugins.plugins['task-inbox-md'].inlineViews].find(item => item.dom.closest('.taskinbox-detail')?.dataset.detailId === '仕事-9');
     return view.moveToLineBoundary(view.state.selection.main, true, true).head < view.state.doc.line(1).to;
   });
   await page.keyboard.press('ArrowDown');
   assert.ok(await memo.evaluate(element => element === document.activeElement), 'a wrapped visual line must stay in the detail editor');
   await page.evaluate(() => {
-    const view = [...app.plugins.plugins['task-inbox-md'].inlineViews][0];
+    const view = [...app.plugins.plugins['task-inbox-md'].inlineViews].find(item => item.dom.closest('.taskinbox-detail')?.dataset.detailId === '仕事-9');
     view.dom.style.width = ''; view.requestMeasure(); view.dispatch({ selection: { anchor: 0 } }); view.focus();
   });
   await page.keyboard.press('ArrowDown');
@@ -395,12 +396,42 @@ try {
   await page.keyboard.press('Control+End');
   await screenshot('inline-detail');
   await detail.getByRole('button', { name: /詳細を閉じる/ }).click();
-  assert.equal(await page.evaluate(() => app.plugins.plugins['task-inbox-md'].inlineViews.size), 0);
+  assert.equal(await detail.count(), 0);
   await focusParentTask();
   await page.keyboard.press('Shift+Enter');
   await memo.getByText('日本語の詳細メモ', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => app.vault.getMarkdownFiles().filter(file => file.path.startsWith('Tasks/仕事-')).length), 1);
   console.log('PASS: Shift+Enter opens and reuses a body-only detail editor, saving subtasks in the source file');
+  await page.evaluate(async () => {
+    await app.vault.create('Tasks/仕事-8 追加.md', '---\nid: 仕事-8\n---\n別の詳細\n');
+    await app.plugins.disablePlugin('task-inbox-md');
+    await app.plugins.enablePlugin('task-inbox-md');
+  });
+  await detail.getByText('日本語の詳細メモ', { exact: true }).waitFor();
+  const anotherDetail = page.locator('.taskinbox-detail[data-detail-id="仕事-8"]');
+  await anotherDetail.getByText('別の詳細', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => app.vault.getMarkdownFiles().filter(file => file.path.startsWith('Tasks/仕事-')).length), 2);
+  await page.evaluate(async () => {
+    const leaf = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === 'Inbox.md');
+    await leaf.openFile(app.vault.getFileByPath('Normal.md'), { state: { mode: 'source' } });
+    await leaf.openFile(app.vault.getFileByPath('Inbox.md'), { state: { mode: 'source' } });
+  });
+  await anotherDetail.getByText('別の詳細', { exact: true }).waitFor();
+  await detail.getByText('日本語の詳細メモ', { exact: true }).waitFor();
+  await focusParentTask();
+  await page.keyboard.press('End');
+  await page.keyboard.press('ArrowDown');
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '仕事-9: タスクの詳細');
+  await page.keyboard.press('Control+End');
+  await page.keyboard.press('ArrowDown');
+  await page.waitForFunction(() => {
+    const editor = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === 'Inbox.md').view.editor;
+    const line = editor.getValue().split('\n').findIndex(value => value.includes('仕事-9 日本語の新タスク'));
+    return editor.hasFocus() && editor.getCursor().line === line + 1;
+  });
+  await page.keyboard.press('ArrowUp');
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '仕事-9: タスクの詳細');
+  console.log('PASS: existing details reopen together and ArrowDown/ArrowUp enter the correct detail');
   await page.evaluate(async path => {
     const file = app.vault.getFileByPath(path);
     await app.vault.process(file, current => `${current}\n別の場所で更新\n`);

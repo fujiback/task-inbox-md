@@ -181,11 +181,22 @@ export default class TaskInboxPlugin extends Plugin {
     const path = await this.service.open(await this.service.capture(doc, id));
     const file = this.app.vault.getFileByPath(path);
     if (!file) throw new Error('詳細ノートが見つかりません');
+    return this.detailDraft(view, id, file, await this.app.vault.read(file));
+  }
+  existingInlineDetail(view: EditorView, id: string) {
+    const details = this.index.get(id) ?? [];
+    if (details.length !== 1 || details[0].invalid || details[0].id !== id) return undefined;
+    const detail = details[0], file = this.app.vault.getFileByPath(detail.path);
+    if (!file) return undefined;
+    return this.detailDraft(view, id, file, detail.text);
+  }
+  private detailDraft(view: EditorView, id: string, file: TFile, text: string) {
+    const path = file.path;
     const drafts = this.drafts.get(view) ?? new Map<string, { file: TFile; draft: InlineDetailDraft }>();
     this.drafts.set(view, drafts);
     const existing = drafts.get(path);
     if (existing?.file === file && (existing.draft.dirty || existing.draft.changed)) return { path, draft: existing.draft };
-    const body = detailBody(await this.app.vault.read(file), id);
+    const body = detailBody(text, id);
     const draft = new InlineDetailDraft(body, (base, next) => this.service.writeDetailBody(path, id, base, next, () => {
       if (this.app.vault.getFileByPath(path) !== file) throw new Error('詳細ノートが移動または削除されました');
     }), message => new Notice(`TaskInbox.md: ${message}`, 12000));
