@@ -36,6 +36,7 @@ export default class TaskInboxPlugin extends Plugin {
   private invalidJournal: unknown;
   private disposed = false;
   private refreshPending = false;
+  private refreshedViews = new WeakSet<EditorView>();
   private cacheRevision = new Map<string, number>();
   private dialogs = new Set<Modal>();
 
@@ -56,7 +57,7 @@ export default class TaskInboxPlugin extends Plugin {
     }
     const io: TaskIO = {
       read: async path => { this.count(path, 'metadataIO'); const file = this.app.vault.getFileByPath(path); return file ? this.app.vault.read(file) : null; },
-      list: directory => this.app.vault.getMarkdownFiles().filter(f => f.path.startsWith(`${directory}/`)).map(f => f.path),
+      list: directory => this.markdownFilesIn(directory).map(f => f.path),
       isOpen: path => this.app.workspace.getLeavesOfType('markdown').some(l => (l.view as MarkdownView).file?.path === path),
       isEditing: path => this.app.workspace.getLeavesOfType('markdown').some(l => {
         const view = l.view as MarkdownView;
@@ -126,12 +127,22 @@ export default class TaskInboxPlugin extends Plugin {
         this.observeDetailEditors(info.file.path, editor.getValue());
       }
     }));
-    const changed = (file: TFile) => { if (file.path.startsWith(`${this.settings.tasksDirectory}/`)) this.run(() => this.cacheFile(file)); };
+    const changed = (file: TFile) => { if (file.extension === 'md' && file.path.startsWith(`${this.settings.tasksDirectory}/`)) this.run(() => this.cacheFile(file)); };
     this.registerEvent(this.app.vault.on('create', file => { if (file instanceof TFile) changed(file); }));
     this.registerEvent(this.app.vault.on('modify', file => { if (file instanceof TFile) changed(file); }));
-    this.registerEvent(this.app.vault.on('delete', file => { this.cache.delete(file.path); this.reindex(); }));
+    this.registerEvent(this.app.vault.on('delete', file => {
+      if (!this.touchesTasks(file.path)) return;
+      let changed = false;
+      for (const path of this.cache.keys()) if (path === file.path || path.startsWith(`${file.path}/`)) { this.cache.delete(path); changed = true; }
+      if (changed) this.reindex();
+    }));
     this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
-      this.cache.delete(oldPath); this.reindex(); if (file instanceof TFile) changed(file); this.refresh();
+      if (!this.touchesTasks(oldPath) && !this.touchesTasks(file.path)) return;
+      let removed = false;
+      for (const path of this.cache.keys()) if (path === oldPath || path.startsWith(`${oldPath}/`)) { this.cache.delete(path); removed = true; }
+      if (removed) this.reindex();
+      if (file instanceof TFile) changed(file);
+      else this.run(() => this.rebuildIndex());
     }));
     this.registerInterval(window.setInterval(() => this.refresh(), 1000));
     this.app.workspace.onLayoutReady(() => this.run(async () => {
@@ -174,7 +185,14 @@ export default class TaskInboxPlugin extends Plugin {
     this.refreshPending = true;
     queueMicrotask(() => {
       this.refreshPending = false;
-      if (!this.disposed) for (const view of [...this.views, ...this.inlineViews]) view.dispatch({ effects: refreshEffect.of(null) });
+      if (!this.disposed) {
+        for (const view of this.views) {
+          const targeted = Boolean(this.taskScope(view.state.field(editorInfoField, false)?.file?.path));
+          if (targeted || this.refreshedViews.has(view)) view.dispatch({ effects: refreshEffect.of(null) });
+          if (targeted) this.refreshedViews.add(view); else this.refreshedViews.delete(view);
+        }
+        for (const view of this.inlineViews) view.dispatch({ effects: refreshEffect.of(null) });
+      }
     });
   }
   private persist() {
@@ -264,6 +282,10 @@ export default class TaskInboxPlugin extends Plugin {
       if (!existing) { try { await this.app.vault.createFolder(directory); } catch (error) { if (!(this.app.vault.getAbstractFileByPath(directory) instanceof TFolder)) throw error; } }
     }
   }
+  private touchesTasks(path: string) {
+    const directory = this.settings.tasksDirectory;
+    return Boolean(directory && (path === directory || path.startsWith(`${directory}/`) || directory.startsWith(`${path}/`)));
+  }
   async openInbox(): Promise<MarkdownView> {
     const error = this.configurationError(); if (error) throw new Error(error);
     let file = this.app.vault.getFileByPath(this.settings.inboxPath);
@@ -273,10 +295,25 @@ export default class TaskInboxPlugin extends Plugin {
     if (existing) await this.app.workspace.revealLeaf(existing); else await leaf.openFile(file, { state: { mode: 'source' } });
     return leaf.view as MarkdownView;
   }
+  private markdownFilesIn(directory: string): TFile[] {
+    const root = this.app.vault.getAbstractFileByPath(directory);
+    if (!(root instanceof TFolder)) return [];
+    const result: TFile[] = [], folders = [root];
+    while (folders.length) for (const child of folders.pop()!.children) {
+      if (child instanceof TFolder) folders.push(child);
+      else if (child instanceof TFile && child.extension === 'md') result.push(child);
+    }
+    return result;
+  }
   private async allIds() {
     const ids = [...this.inlineIdHighWater.values()], diagnostics: string[] = [], occurrences = new Map<string, string[]>();
     let inconsistentEditors = false;
-    for (const file of this.app.vault.getMarkdownFiles()) {
+    const files = new Map<string, TFile>();
+    for (const file of this.markdownFilesIn(this.settings.tasksDirectory)) files.set(file.path, file);
+    for (const path of [this.settings.inboxPath, this.settings.archivePath]) {
+      const file = this.app.vault.getFileByPath(path); if (file) files.set(file.path, file);
+    }
+    for (const file of files.values()) {
       const editors = this.app.workspace.getLeavesOfType('markdown').map(l => l.view as MarkdownView).filter(v => v.file?.path === file.path);
       const text = editors[0]?.editor.getValue() ?? await this.app.vault.read(file);
       if (editors.some(v => v.editor.getValue() !== text)) {
@@ -393,9 +430,11 @@ export default class TaskInboxPlugin extends Plugin {
     this.cache.set(path, { path, text, ...data }); this.reindex();
   }
   private async cacheFile(file: TFile) {
-    const revision = (this.cacheRevision.get(file.path) ?? 0) + 1; this.cacheRevision.set(file.path, revision);
+    const path = file.path;
+    const revision = (this.cacheRevision.get(path) ?? 0) + 1; this.cacheRevision.set(path, revision);
     const text = await this.app.vault.read(file);
-    if (this.cacheRevision.get(file.path) === revision && this.app.vault.getFileByPath(file.path)) this.cacheText(file.path, text);
+    if (file.path === path && path.startsWith(`${this.settings.tasksDirectory}/`)
+      && this.cacheRevision.get(path) === revision && this.app.vault.getFileByPath(path) === file) this.cacheText(path, text);
   }
   private reindex() {
     this.index.clear();
@@ -406,7 +445,7 @@ export default class TaskInboxPlugin extends Plugin {
   }
   private async rebuildIndex() {
     this.cache.clear();
-    for (const file of this.app.vault.getMarkdownFiles().filter(f => f.path.startsWith(`${this.settings.tasksDirectory}/`))) await this.cacheFile(file);
+    for (const file of this.markdownFilesIn(this.settings.tasksDirectory)) await this.cacheFile(file);
     this.reindex();
   }
   private async validateTasks() {

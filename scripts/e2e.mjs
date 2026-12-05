@@ -169,6 +169,71 @@ try {
     for (let i = 0; i < 5; i++) normal.view.editor.setCursor({ line: i, ch: 0 });
   });
   assert.equal(await page.evaluate(() => Object.values(app.plugins.plugins['task-inbox-md'].stats['Normal.md'] ?? {}).reduce((a, b) => a + b, 0)), 0);
+  const isolation = await page.evaluate(async () => {
+    const plugin = app.plugins.plugins['task-inbox-md'];
+    const normal = [...plugin.views].find(view => view.state.doc.toString().includes('TASK-999 普通のタスク'));
+    const original = normal.dispatch;
+    let dispatches = 0;
+    normal.dispatch = (...args) => { dispatches++; return original(...args); };
+    plugin.refresh();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    normal.dispatch = original;
+    const { ids } = await plugin.allIds();
+    return { dispatches, containsUnrelatedId: ids.includes('TASK-999') };
+  });
+  assert.equal(isolation.dispatches, 0, 'refresh must not dispatch to unrelated editors');
+  assert.equal(isolation.containsUnrelatedId, false, 'unrelated IDs must not be scanned');
+  const rendering = await page.evaluate(async () => {
+    const leaf = app.workspace.getLeavesOfType('markdown').find(item => item.view.file?.path === 'Normal.md');
+    await leaf.view.setState({ ...leaf.view.getState(), source: false }, {});
+    const editor = leaf.view.editor, last = editor.lastLine();
+    editor.replaceRange('\n# 日記\n[[2026-12-04 1日のメモ|前日]]\n\n', { line: last, ch: editor.getLine(last).length });
+    editor.setCursor({ line: editor.lastLine(), ch: 0 });
+    await new Promise(resolve => setTimeout(resolve, 1200));
+    const root = leaf.view.containerEl;
+    const heading = [...root.querySelectorAll('.cm-line')].find(line => line.textContent.includes('日記'));
+    const link = [...root.querySelectorAll('.cm-line')].find(line => line.textContent.includes('前日'));
+    return { heading: heading?.className, link: link?.innerHTML };
+  });
+  assert.match(rendering.heading, /HyperMD-header/, 'normal note heading remains in Live Preview');
+  assert.match(rendering.link, /cm-hmd-internal-link/, 'normal note link remains in Live Preview');
+  const unopened = await page.evaluate(async () => {
+    const plugin = app.plugins.plugins['task-inbox-md'];
+    await app.vault.create('Unrelated.md', '---\nid: TASK-999999\n---\n');
+    const original = app.vault.read; let reads = 0;
+    app.vault.read = function (file, ...args) { if (file.path === 'Unrelated.md') reads++; return original.call(this, file, ...args); };
+    try { const { ids } = await plugin.allIds(); return { reads, found: ids.includes('TASK-999999') }; }
+    finally { app.vault.read = original; }
+  });
+  assert.deepEqual(unopened, { reads: 0, found: false }, 'unopened unrelated notes must not be read');
+  await page.evaluate(async () => {
+    await app.vault.create('Tasks/TASK-9000 一時.md', '---\nid: TASK-9000\n---\n');
+  });
+  await page.waitForFunction(() => app.plugins.plugins['task-inbox-md'].index.has('TASK-9000'));
+  await page.evaluate(async () => {
+    await app.vault.rename(app.vault.getFileByPath('Tasks/TASK-9000 一時.md'), 'TASK-9000 一時.md');
+  });
+  await page.waitForFunction(() => !app.plugins.plugins['task-inbox-md'].index.has('TASK-9000'));
+  await page.evaluate(async () => {
+    await app.vault.rename(app.vault.getFileByPath('TASK-9000 一時.md'), 'Tasks/TASK-9000 一時.md');
+  });
+  await page.waitForFunction(() => app.plugins.plugins['task-inbox-md'].index.has('TASK-9000'));
+  await page.evaluate(async () => { await app.vault.delete(app.vault.getFileByPath('Tasks/TASK-9000 一時.md')); });
+  await page.waitForFunction(() => !app.plugins.plugins['task-inbox-md'].index.has('TASK-9000'));
+  await page.evaluate(() => {
+    const plugin = app.plugins.plugins['task-inbox-md'];
+    plugin.settings.inboxPath = 'Different-Inbox.md'; plugin.refresh();
+  });
+  await page.waitForFunction(() => !document.querySelector('.taskinbox-panel'));
+  await page.evaluate(() => {
+    const plugin = app.plugins.plugins['task-inbox-md'];
+    plugin.settings.inboxPath = 'Inbox.md'; plugin.refresh();
+  });
+  await page.locator('.taskinbox-panel').waitFor();
+  await page.evaluate(async () => {
+    const file = app.vault.getFileByPath('Done.md');
+    await app.vault.process(file, text => `${text}\n- [x] TASK-999 保管済み\n`);
+  });
   const parses = await page.evaluate(() => app.plugins.plugins['task-inbox-md'].stats['Inbox.md'].taskParse);
   await page.evaluate(() => {
     const editor = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === 'Inbox.md').view.editor;
@@ -292,7 +357,7 @@ try {
   assert.doesNotMatch(normalText, /TASK-\d+ 他のノート/);
   console.log('PASS: Source Mode is supported and other notes are not auto-numbered');
   await page.evaluate(async () => {
-    await app.vault.create('Existing-prefix.md', '---\nid: 仕事-7\n---\n');
+    await app.vault.create('Tasks/Existing-prefix.md', '---\nid: 仕事-7\n---\n');
     await app.plugins.plugins['task-inbox-md'].openInbox();
   });
   await page.getByRole('button', { name: 'TaskInbox.mdの設定を開く' }).click();
