@@ -137,18 +137,18 @@ try {
   await page.getByText('設計', { exact: true }).locator('..').locator('..').locator('.checkbox-container').click();
   await page.getByRole('button', { name: '確定', exact: true }).click(); await waitSource('TASK-1.*\\[labels:: design\\]');
   await page.locator('[data-taskinbox-id="TASK-1"]').click({ modifiers: ['Control'] });
-  await page.waitForFunction(() => app.workspace.getActiveFile()?.path === 'Tasks/TASK-1.md');
+  await page.waitForFunction(() => app.workspace.getActiveFile()?.path === 'Tasks/TASK-1 設計をレビューする.md');
   await page.locator('.workspace-leaf.mod-active .cm-content').filter({ hasText: '設計をレビューする' }).waitFor();
   await screenshot('detail-note');
   assert.ok(!(await source()).split('\n').find(l => l.includes('TASK-1')).includes('[created::'));
   await page.evaluate(async () => {
-    for (const leaf of app.workspace.getLeavesOfType('markdown')) if (leaf.view.file?.path === 'Tasks/TASK-1.md') leaf.detach();
+    for (const leaf of app.workspace.getLeavesOfType('markdown')) if (leaf.view.file?.path === 'Tasks/TASK-1 設計をレビューする.md') leaf.detach();
     await app.plugins.plugins['task-inbox-md'].openInbox();
   });
   console.log('PASS: labels and lazy detail materialization');
   const externalSource = await source();
   await page.getByRole('button', { name: 'TASK-1: フラグを解除', exact: true }).click();
-  await page.waitForFunction(async () => !(await app.vault.read(app.vault.getFileByPath('Tasks/TASK-1.md'))).includes('flagged:'));
+  await page.waitForFunction(async () => !(await app.vault.read(app.vault.getFileByPath('Tasks/TASK-1 設計をレビューする.md'))).includes('flagged:'));
   assert.equal(await source(), externalSource);
   console.log('PASS: external metadata update leaves Inbox text unchanged');
   await page.getByText('TaskInbox.md: 操作開始後にタスクが変更されました', { exact: true }).waitFor({ state: 'hidden', timeout: 15000 });
