@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1 - 2026-12-05
+
+### Fixed
+
+- Inboxのチェックリスト行をEnterで確定した際に、タスクIDと作成日時を自動で付与する。
+- 一部のObsidian環境で、Archive Completedが兄弟タスクを未完了の子と誤認する問題。
+
 ## 0.1.0 - 2026-12-05
 
 ### Added
