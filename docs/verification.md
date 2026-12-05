@@ -14,7 +14,8 @@
 今回の環境で確認した範囲であり、他のObsidianバージョンや外部プラグインとの組み合わせは未検証。
 
 2026-12-05、日本時間。製品名はTaskInbox.md、操作名はArchive Completed。
-Change名は作成日付きの `20261205-implement-markdown-task-plugin` とする。
+当時のChange名は `20261205-implement-markdown-task-plugin` であり、現在のArchive名は
+`2026-12-05-implement-markdown-task-plugin` である。
 
 ## 単体・モデル・ビルド
 
