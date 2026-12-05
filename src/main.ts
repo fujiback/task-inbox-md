@@ -11,6 +11,7 @@ import { TaskService, nameId } from './core/service.ts';
 import type { Detail, Journal, Snapshot, TaskDocument, TaskIO } from './core/service.ts';
 import { frontmatter } from './core/frontmatter.ts';
 import { assignIdChange, nextId, nextStatus, parseTasks, validatePaths } from './core/tasks.ts';
+import type { EnterCandidate } from './core/auto-assign.ts';
 import type { Task, Status } from './core/tasks.ts';
 
 type Action = 'open' | 'cycle' | 'flag' | 'labels' | 'due' | 'clear-due' | 'status' | Status;
@@ -25,6 +26,7 @@ export default class TaskInboxPlugin extends Plugin {
   private index = new Map<string, Detail[]>();
   private cache = new Map<string, Detail>();
   private saveQueue: Promise<void> = Promise.resolve();
+  private autoAssignQueue: Promise<void> = Promise.resolve();
   private records: Journal[] = [];
   private invalidJournal: unknown;
   private disposed = false;
@@ -172,10 +174,14 @@ export default class TaskInboxPlugin extends Plugin {
   }
   private async allIds() {
     const ids: string[] = [], diagnostics: string[] = [], occurrences = new Map<string, string[]>();
+    let inconsistentEditors = false;
     for (const file of this.app.vault.getMarkdownFiles()) {
       const editors = this.app.workspace.getLeavesOfType('markdown').map(l => l.view as MarkdownView).filter(v => v.file?.path === file.path);
       const text = editors[0]?.editor.getValue() ?? await this.app.vault.read(file);
-      if (editors.some(v => v.editor.getValue() !== text)) diagnostics.push(`${file.path}: ペイン間の内容が一致しません`);
+      if (editors.some(v => v.editor.getValue() !== text)) {
+        inconsistentEditors = true;
+        diagnostics.push(`${file.path}: ペイン間の内容が一致しません`);
+      }
       for (const task of parseTasks(text)) {
         ids.push(task.id); const places = occurrences.get(task.id) ?? []; places.push(file.path); occurrences.set(task.id, places);
         diagnostics.push(...this.metadata(task).diagnostics.map(d => `${file.path} ${task.id}: ${d}`));
@@ -186,7 +192,7 @@ export default class TaskInboxPlugin extends Plugin {
       const filename = nameId(file.path); if (filename) ids.push(filename);
     }
     for (const [id, files] of occurrences) if (files.length > 1) diagnostics.push(`${id}: 一覧ID重複 (${files.join(', ')})`);
-    return { ids, diagnostics };
+    return { ids, diagnostics, inconsistentEditors };
   }
   async createTask() {
     await this.service.exclusive(async () => {
@@ -204,6 +210,28 @@ export default class TaskInboxPlugin extends Plugin {
       if (doc.read() !== before) throw new Error('採番中に文書が変更されました。再実行してください');
       doc.change([assignIdChange(before, offset, id, new Date().toISOString())]);
     });
+  }
+  async assignAfterEnter(view: EditorView, path: string, current: () => EnterCandidate | null) {
+    const operation = this.autoAssignQueue.then(() => this.service.exclusive(async () => {
+      if (!this.views.has(view) || !this.managed(path) || !current()) return;
+      const info = view.state.field(editorInfoField, false);
+      if (!info?.editor || info.file?.path !== path) return;
+      const doc = this.document(info.editor, info);
+      const { ids, inconsistentEditors } = await this.allIds();
+      if (inconsistentEditors) {
+        throw new Error('ペイン間の内容が一致しません。自動採番を中止しました');
+      }
+      const candidate = current();
+      const latest = view.state.field(editorInfoField, false);
+      if (!candidate || !this.views.has(view) || !this.managed(path)
+        || latest?.file?.path !== path || latest.editor !== info.editor) return;
+      const text = doc.read();
+      if (text.slice(candidate.from, candidate.to) !== candidate.raw) return;
+      const id = nextId([...ids, ...parseTasks(text).map(task => task.id)]);
+      doc.change([assignIdChange(text, candidate.to, id, new Date().toISOString())]);
+    }));
+    this.autoAssignQueue = operation.catch(() => {});
+    return operation;
   }
   act(doc: TaskDocument, id: string, action: Action, expected?: Snapshot) {
     this.run(async () => {

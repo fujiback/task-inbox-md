@@ -1,23 +1,23 @@
 import { chromium } from 'playwright';
 import { spawn } from 'node:child_process';
-import { mkdir, writeFile, readFile, unlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import assert from 'node:assert/strict';
 import { prepareVault } from './test-vault.mjs';
 
 const vault = await prepareVault();
 console.log(`Test Vault: ${vault}`);
-const profile = resolve('.cache/obsidian-e2e-profile');
-await mkdir(profile, { recursive: true });
+await mkdir('.cache', { recursive: true });
+const profile = await mkdtemp(resolve('.cache/obsidian-e2e-profile-'));
 await mkdir('test-results', { recursive: true });
 await writeFile(`${profile}/obsidian.json`, JSON.stringify({ vaults: { taskinboxe2e: { path: vault, ts: Date.now(), open: true } } }));
 const executablePath = process.env.OBSIDIAN_EXECUTABLE ?? `${process.env.LOCALAPPDATA}/Obsidian/Obsidian.exe`;
-await unlink(`${profile}/DevToolsActivePort`).catch(error => { if (error.code !== 'ENOENT') throw error; });
 const child = spawn(executablePath, [`--user-data-dir=${profile}`, '--remote-debugging-port=0', '--no-sandbox', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', '--disable-background-timer-throttling'], { stdio: ['ignore', 'pipe', 'pipe'] });
 let launchLog = '';
 child.stdout.on('data', data => { launchLog += data; });
 child.stderr.on('data', data => { launchLog += data; });
 let browser;
+let ownsBrowser = false;
 try {
   const deadline = Date.now() + 30000;
   let port;
@@ -41,6 +41,16 @@ try {
   });
   page.on('pageerror', error => { runtimeErrors.push(String(error)); console.error('Renderer:', error); });
   await page.waitForFunction(() => globalThis.app?.workspace?.layoutReady);
+  const connectedVault = await page.evaluate(() => app.vault.adapter.getBasePath());
+  assert.equal(resolve(connectedVault).toLowerCase(), resolve(vault).toLowerCase(), 'E2E must connect to its own test vault');
+  ownsBrowser = true;
+  const trust = page.getByRole('button', { name: 'Trust author and enable plugins' });
+  if (await trust.isVisible()) {
+    await trust.click();
+    await page.locator('.vertical-tab-content-container').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('.modal-container').waitFor({ state: 'hidden' });
+  }
   await page.evaluate(async () => {
     const file = app.vault.getFileByPath('Inbox.md');
     await app.workspace.getLeaf(false).openFile(file, { state: { mode: 'source' } });
@@ -128,6 +138,7 @@ try {
   await page.waitForFunction(async () => !(await app.vault.read(app.vault.getFileByPath('Tasks/TASK-1.md'))).includes('flagged:'));
   assert.equal(await source(), externalSource);
   console.log('PASS: external metadata update leaves Inbox text unchanged');
+  await page.getByText('TaskInbox.md: 操作開始後にタスクが変更されました', { exact: true }).waitFor({ state: 'hidden', timeout: 15000 });
   await page.locator('.taskinbox-archive').click();
   await page.waitForFunction(() => !app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === 'Inbox.md').view.editor.getValue().includes('TASK-3'));
   const done = await page.evaluate(async () => app.vault.read(app.vault.getFileByPath('Done.md')));
@@ -181,15 +192,96 @@ try {
   });
   await waitSource('TASK-1001 通常のチェックリスト');
   console.log('PASS: Ribbon tab reuse, Create Task and Assign Task ID across Vault IDs');
+  await page.evaluate(() => {
+    const plugin = app.plugins.plugins['task-inbox-md'];
+    plugin.testOriginalAllIds = plugin.allIds;
+    plugin.allIds = async function () { await new Promise(resolve => setTimeout(resolve, 300)); return this.testOriginalAllIds(); };
+    const editor = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === 'Inbox.md').view.editor;
+    const last = editor.lastLine();
+    editor.replaceRange('\n', { line: last, ch: editor.getLine(last).length });
+    editor.setCursor({ line: editor.lastLine(), ch: 0 }); editor.focus();
+  });
+  await page.keyboard.insertText('- [ ] あああああ');
+  assert.match(await source(), /- \[ \] あああああ/);
+  await page.keyboard.press('Enter');
+  await page.keyboard.insertText('連続入力');
+  await page.keyboard.press('Enter');
+  await waitSource('TASK-1002 あああああ.*\\[created::');
+  assert.match(await source(), /連続入力/);
+  await waitSource('TASK-1003 連続入力.*\\[created::');
+  await page.keyboard.press('Control+z');
+  await page.waitForFunction(() => !app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === 'Inbox.md').view.editor.getValue().includes('TASK-1003'));
+  await page.keyboard.press('Control+y');
+  await waitSource('TASK-1003 連続入力.*\\[created::');
+  await page.evaluate(() => {
+    const plugin = app.plugins.plugins['task-inbox-md'];
+    plugin.allIds = plugin.testOriginalAllIds; delete plugin.testOriginalAllIds;
+  });
+  console.log('PASS: Enter assigns IDs, preserves consecutive typing and supports Undo/Redo');
+  await page.evaluate(async () => {
+    const view = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === 'Inbox.md').view;
+    await view.setState({ ...view.getState(), source: true }, {});
+    const editor = view.editor, last = editor.lastLine();
+    editor.replaceRange('\n- [ ] Source Mode', { line: last, ch: editor.getLine(last).length });
+    editor.setCursor({ line: editor.lastLine(), ch: editor.getLine(editor.lastLine()).length }); editor.focus();
+  });
+  await page.keyboard.press('Enter');
+  await waitSource('TASK-1004 Source Mode.*\\[created::');
+  await page.evaluate(() => {
+    const plugin = app.plugins.plugins['task-inbox-md'];
+    plugin.testOriginalAllIds = plugin.allIds;
+    plugin.allIds = async function () { await new Promise(resolve => setTimeout(resolve, 500)); return this.testOriginalAllIds(); };
+    const editor = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === 'Inbox.md').view.editor;
+    const last = editor.lastLine(); editor.replaceRange('\n- [ ] 変更前', { line: last, ch: editor.getLine(last).length });
+    editor.setCursor({ line: editor.lastLine(), ch: editor.getLine(editor.lastLine()).length }); editor.focus();
+  });
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(50);
+  await page.evaluate(() => {
+    const editor = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === 'Inbox.md').view.editor;
+    const line = editor.getValue().split('\n').findIndex(value => value.includes('変更前'));
+    editor.replaceRange('変更後', { line, ch: editor.getLine(line).indexOf('変更前') }, { line, ch: editor.getLine(line).length });
+  });
+  await page.waitForTimeout(800);
+  assert.match(await source(), /- \[ \] 変更後/);
+  assert.doesNotMatch(await source(), /TASK-\d+ 変更後/);
+  await page.evaluate(() => {
+    const plugin = app.plugins.plugins['task-inbox-md']; plugin.allIds = plugin.testOriginalAllIds; delete plugin.testOriginalAllIds;
+    const editor = app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === 'Inbox.md').view.editor;
+    const last = editor.lastLine(); editor.replaceRange('\n```\n- [ ] コード内\n```', { line: last, ch: editor.getLine(last).length });
+    const line = editor.getValue().split('\n').findIndex(value => value.includes('コード内'));
+    editor.setCursor({ line, ch: editor.getLine(line).length }); editor.focus();
+  });
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(300);
+  assert.match(await source(), /- \[ \] コード内/);
+  assert.doesNotMatch(await source(), /TASK-\d+ コード内/);
+  console.log('PASS: changed target and fenced code are not auto-numbered');
+  await page.evaluate(async () => {
+    const file = app.vault.getFileByPath('Normal.md');
+    const leaf = app.workspace.getLeaf(false);
+    await leaf.openFile(file, { state: { mode: 'source' } });
+    const editor = leaf.view.editor;
+    const last = editor.lastLine(); editor.replaceRange('\n- [ ] 他のノート', { line: last, ch: editor.getLine(last).length });
+    editor.setCursor({ line: editor.lastLine(), ch: editor.getLine(editor.lastLine()).length }); editor.focus();
+  });
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(300);
+  const normalText = await page.evaluate(() => app.workspace.getLeavesOfType('markdown').find(l => l.view.file?.path === 'Normal.md').view.editor.getValue());
+  assert.match(normalText, /- \[ \] 他のノート/);
+  assert.doesNotMatch(normalText, /TASK-\d+ 他のノート/);
+  console.log('PASS: Source Mode is supported and other notes are not auto-numbered');
   assert.deepEqual(runtimeErrors, [], 'Unexpected renderer/console errors');
 } catch (error) {
   console.error(launchLog);
-  for (const page of browser?.contexts()[0]?.pages() ?? []) await page.screenshot({ path: 'test-results/failure.png' }).catch(() => {});
+  if (ownsBrowser) for (const page of browser?.contexts()[0]?.pages() ?? []) await page.screenshot({ path: 'test-results/failure.png' }).catch(() => {});
   throw error;
 } finally {
   if (browser) {
-    const session = await browser.newBrowserCDPSession();
-    await session.send('Browser.close').catch(() => {});
+    if (ownsBrowser) {
+      const session = await browser.newBrowserCDPSession();
+      await session.send('Browser.close').catch(() => {});
+    }
     await browser.close();
   }
   child.kill();

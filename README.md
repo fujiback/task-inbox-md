@@ -43,8 +43,8 @@ Obsidianのコミュニティプラグイン設定でTaskInbox.mdを有効にし
 ## 使い方
 
 1. 左RibbonのInboxアイコンか **Open Inbox** で通常のMarkdownエディタを開きます。
-2. **Create Task** でInbox末尾にIDとcreatedを持つ行を追加し、タイトルを入力します。
-   既存のチェックリストには **Assign Task ID** を使います。
+2. Inboxで `- [ ] タスク名` と入力して行末でEnterを押すと、IDとcreatedが付きます。
+   **Create Task** でも作成でき、既存の行には **Assign Task ID** を使えます。
 3. チェックボックスをクリックするとTODO → WIP → DONE → TODOと変わります。
    WIPは左半分のアンバーです。キャンセルは **Set Task Status** で指定します。
 4. 行末のフラグ、または右クリックからフラグ・ラベル・期限を編集します。
@@ -58,6 +58,8 @@ Obsidianのコミュニティプラグイン設定でTaskInbox.mdを有効にし
 入るとインライン属性が見えます。装飾は既定のInboxのLive Previewだけです。
 Source Modeとプラグイン無効化後は元のMarkdownをそのまま編集できます。
 標準のホットキー設定から各コマンドにキーを割り当てられます。
+自動採番はInboxの行末で実際に改行したときに行い、空の行、コード内、属性が不正な行、
+IME変換中、他のファイルや行の途中では行いません。採番中に対象行を変更した場合は再操作してください。
 
 ## 保存形式
 

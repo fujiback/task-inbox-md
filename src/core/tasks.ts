@@ -103,7 +103,7 @@ export function parseTasks(text: string): Task[] {
     let unfinishedChild = false;
     const cursor = node.cursor();
     cursor.iterate(n => {
-      if (n.name !== 'ListItem' || n.from === node.from) return;
+      if (n.name !== 'ListItem' || n.from === node.from || n.from < node.from || n.to > node.to) return;
       const line = text.slice(n.from, text.indexOf('\n', n.from) < 0 ? text.length : text.indexOf('\n', n.from));
       const child = /^\s*(?:[-+*]|\d+[.)])\s+\[([^\]])\]/.exec(line);
       if (child && !['x', 'X', '-'].includes(child[1])) unfinishedChild = true;
