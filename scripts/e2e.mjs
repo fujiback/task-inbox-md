@@ -57,6 +57,19 @@ try {
   });
   await page.locator('.taskinbox-panel').waitFor();
   await page.locator('.taskinbox-id').first().waitFor();
+  await page.getByRole('button', { name: 'TaskInbox.mdの設定を開く' }).click();
+  await page.getByText('Inbox file', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('.modal-container').waitFor({ state: 'hidden' });
+  await page.evaluate(() => {
+    const setting = app.setting;
+    const original = setting.openTabById;
+    setting.openTabById = undefined;
+    try { app.plugins.plugins['task-inbox-md'].openSettings(); }
+    finally { setting.openTabById = original; }
+  });
+  await page.getByText('TaskInbox.md: Obsidianの設定からTaskInbox.mdを開いてください。', { exact: true }).waitFor();
+  console.log('PASS: panel opens plugin settings and unavailable navigation gives guidance');
   const cdp = await context.newCDPSession(page);
   const screenshot = async name => { const capture = await cdp.send('Page.captureScreenshot', { format: 'png' }); await writeFile(`test-results/${name}.png`, Buffer.from(capture.data, 'base64')); };
   await screenshot('poc');

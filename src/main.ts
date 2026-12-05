@@ -119,6 +119,13 @@ export default class TaskInboxPlugin extends Plugin {
     try { validatePaths(this.settings.inboxPath, this.settings.tasksDirectory, this.settings.archivePath); return ''; }
     catch (error) { return String(error); }
   }
+  openSettings() {
+    const setting = (this.app as typeof this.app & { setting?: { open?: () => void; openTabById?: (id: string) => void } }).setting;
+    if (typeof setting?.open !== 'function' || typeof setting.openTabById !== 'function') {
+      new Notice('TaskInbox.md: Obsidianの設定からTaskInbox.mdを開いてください。'); return;
+    }
+    setting.open(); setting.openTabById(this.manifest.id);
+  }
   managed(path?: string): boolean { return Boolean(path && !this.configurationError() && path === this.settings.inboxPath); }
   run(work: () => Promise<unknown>) {
     void work().catch(error => { console.error('TaskInbox.md', error); new Notice(`TaskInbox.md: ${error instanceof Error ? error.message : String(error)}`, 12000); }).finally(() => this.refresh());
