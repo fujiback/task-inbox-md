@@ -1,0 +1,94 @@
+name: Automatic release
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  release:
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Check out the tested main commit
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Select release PR
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        shell: bash
+        run: |
+          if [[ ! -f .github/release-intent.json ]]; then exit 0; fi
+          version=$(node -p "require('./manifest.json').version")
+          intent=$(node -p "require('./.github/release-intent.json').version")
+          release=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/commits/$TESTED_SHA/pulls" \
+            | jq 'add' | node scripts/select-release-pr.mjs "$TESTED_SHA" "$GITHUB_REPOSITORY" "$version" "$intent")
+          if [[ -n "$release" ]]; then
+            base=$(node -p "require('./.github/release-intent.json').base")
+            if [[ "$(git rev-parse "$TESTED_SHA^")" != "$base" ]]; then
+              echo 'main changed after release preparation; refresh release notes before publishing' >&2
+              exit 1
+            fi
+          fi
+          echo "version=$release" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node.js
+        if: steps.select.outputs.version != ''
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Pin npm version
+        if: steps.select.outputs.version != ''
+        run: npm install --global npm@11.6.2 --ignore-scripts
+
+      - name: Install development tools
+        if: steps.select.outputs.version != ''
+        run: npm ci
+
+      - name: Validate and build
+        if: steps.select.outputs.version != ''
+        env:
+          RELEASE_VERSION: ${{ steps.select.outputs.version }}
+        run: |
+          npm run check:release-version -- "$RELEASE_VERSION"
+          npm run build
+
+      - name: Tag and publish release
+        if: steps.select.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+          RELEASE_VERSION: ${{ steps.select.outputs.version }}
+        shell: bash
+        run: |
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$RELEASE_VERSION" \
+            | jq -r --arg ref "refs/tags/$RELEASE_VERSION" '.[] | select(.ref == $ref) | .object.sha')
+          if [[ -n "$existing" && "$existing" != "$TESTED_SHA" ]]; then
+            echo 'Existing tag points to a different commit' >&2
+            exit 1
+          fi
+          if [[ -z "$existing" ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f "ref=refs/tags/$RELEASE_VERSION" -f "sha=$TESTED_SHA" > /dev/null
+          fi
+          files=(dist/task-inbox-md/main.js dist/task-inbox-md/manifest.json dist/task-inbox-md/THIRD_PARTY_NOTICES.txt)
+          if [[ -f dist/task-inbox-md/styles.css ]]; then files+=(dist/task-inbox-md/styles.css); fi
+          gh release create "$RELEASE_VERSION" "${files[@]}" --verify-tag --draft --generate-notes
+          gh release edit "$RELEASE_VERSION" --draft=false

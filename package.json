@@ -11,6 +11,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "check:release-version": "node scripts/check-release-version.mjs",
+    "release": "node scripts/start-release.mjs",
     "dev": "node scripts/build.mjs --watch",
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/*.test.ts",
