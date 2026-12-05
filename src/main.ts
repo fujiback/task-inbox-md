@@ -10,7 +10,7 @@ import { DueModal, LabelsModal, StatusModal } from './dialogs.ts';
 import { TaskService, nameId } from './core/service.ts';
 import type { Detail, Journal, Snapshot, TaskDocument, TaskIO } from './core/service.ts';
 import { frontmatter } from './core/frontmatter.ts';
-import { assignIdChange, nextId, nextStatus, parseTasks, validatePaths } from './core/tasks.ts';
+import { assignIdChange, nextId, nextStatus, parseTasks, validatePaths, isTaskId, validPrefix } from './core/tasks.ts';
 import type { EnterCandidate } from './core/auto-assign.ts';
 import type { Task, Status } from './core/tasks.ts';
 
@@ -36,6 +36,8 @@ export default class TaskInboxPlugin extends Plugin {
   async onload() {
     const data = await this.loadData() as { settings?: Partial<Settings>; journal?: unknown } | null;
     const stored = data?.settings ?? {};
+    if (typeof stored.idPrefix === 'string' && validPrefix(stored.idPrefix)) this.settings.idPrefix = stored.idPrefix;
+    this.settings.knownPrefixes = [...new Set(['TASK', ...(Array.isArray(stored.knownPrefixes) ? stored.knownPrefixes.filter((p): p is string => typeof p === 'string' && validPrefix(p)) : []), this.settings.idPrefix])];
     for (const key of ['inboxPath', 'tasksDirectory', 'archivePath'] as const) if (typeof stored[key] === 'string') this.settings[key] = stored[key];
     for (const key of ['enabled', 'showElapsed', 'showDue', 'hideInlineMetadata', 'showCompletedMetadata'] as const) if (typeof stored[key] === 'boolean') this.settings[key] = stored[key];
     this.settings.labels = Object.create(null) as Record<string, Label>;
@@ -62,6 +64,7 @@ export default class TaskInboxPlugin extends Plugin {
       notice: message => { new Notice(`TaskInbox.md: ${message}`, 12000); },
     };
     this.service = new TaskService(io, { ...this.settings }, this.records);
+    this.service.prefixes = this.settings.knownPrefixes;
     this.service.onBusy = () => this.refresh();
     this.addSettingTab(new TaskInboxSettings(this.app, this));
     this.addRibbonIcon('inbox', 'Open Inbox', () => this.run(() => this.openInbox()));
@@ -138,10 +141,12 @@ export default class TaskInboxPlugin extends Plugin {
   }
   async saveSettings() {
     const previous = this.service.paths.tasksDirectory;
+    const previousPrefixes = JSON.stringify(this.service.prefixes);
+    this.service.prefixes = this.settings.knownPrefixes;
     if (!this.configurationError()) Object.assign(this.settings, validatePaths(this.settings.inboxPath, this.settings.tasksDirectory, this.settings.archivePath));
     this.service.paths = { inboxPath: this.settings.inboxPath, tasksDirectory: this.settings.tasksDirectory, archivePath: this.settings.archivePath };
     await this.persist();
-    if (previous !== this.settings.tasksDirectory) await this.rebuildIndex();
+    if (previous !== this.settings.tasksDirectory || previousPrefixes !== JSON.stringify(this.settings.knownPrefixes)) await this.rebuildIndex();
     this.refresh();
   }
   document(editor: Editor, info: MarkdownFileInfo): TaskDocument {
@@ -160,7 +165,7 @@ export default class TaskInboxPlugin extends Plugin {
   }
   private taskAt(editor: Editor): Task | undefined {
     const offset = editor.posToOffset(editor.getCursor());
-    return parseTasks(editor.getValue()).find(t => offset >= t.from && offset <= t.to);
+    return parseTasks(editor.getValue(), this.settings.knownPrefixes).find(t => offset >= t.from && offset <= t.to);
   }
   private async ensureFolders(path: string) {
     const parts = path.split('/').slice(0, -1);
@@ -189,21 +194,24 @@ export default class TaskInboxPlugin extends Plugin {
         inconsistentEditors = true;
         diagnostics.push(`${file.path}: ペイン間の内容が一致しません`);
       }
-      for (const task of parseTasks(text)) {
+      for (const task of parseTasks(text, this.settings.knownPrefixes)) {
         ids.push(task.id); const places = occurrences.get(task.id) ?? []; places.push(file.path); occurrences.set(task.id, places);
         diagnostics.push(...this.metadata(task).diagnostics.map(d => `${file.path} ${task.id}: ${d}`));
         const metadata = this.metadata(task).metadata;
         if ((task.status === 'WIP' && !metadata.started) || (task.status !== 'DONE' && metadata.completed) || (task.status !== 'CANCELLED' && metadata.cancelled)) diagnostics.push(`${file.path} ${task.id}: 状態と日時の不整合`);
       }
-      const id = frontmatter(text).id; if (id && /^TASK-\d+$/.test(id)) ids.push(id);
-      const filename = nameId(file.path); if (filename) ids.push(filename);
+      const id = frontmatter(text).id; if (id && isTaskId(id, this.settings.knownPrefixes)) ids.push(id);
+      const filename = nameId(file.path, this.settings.knownPrefixes); if (filename) ids.push(filename);
     }
     for (const [id, files] of occurrences) if (files.length > 1) diagnostics.push(`${id}: 一覧ID重複 (${files.join(', ')})`);
     return { ids, diagnostics, inconsistentEditors };
   }
   async createTask() {
     await this.service.exclusive(async () => {
-      const view = await this.openInbox(), id = nextId((await this.allIds()).ids);
+      const view = await this.openInbox(), prefix = this.settings.idPrefix;
+      const ids = (await this.allIds()).ids;
+      if (prefix !== this.settings.idPrefix) throw new Error('採番中に接頭辞が変更されました。再実行してください');
+      const id = nextId(ids, prefix);
       const doc = this.document(view.editor, view), text = doc.read(), eol = text.includes('\r\n') ? '\r\n' : '\n';
       const separator = text && !text.endsWith('\n') ? eol : '';
       doc.change([{ from: text.length, to: text.length, text: `${separator}- [ ] ${id}  [created:: ${new Date().toISOString()}]${eol}` }]);
@@ -213,9 +221,11 @@ export default class TaskInboxPlugin extends Plugin {
   private async assignTaskId(editor: Editor, info: MarkdownFileInfo) {
     await this.service.exclusive(async () => {
       const doc = this.document(editor, info), before = doc.read(), offset = editor.posToOffset(editor.getCursor());
-      const id = nextId((await this.allIds()).ids);
+      const prefix = this.settings.idPrefix, ids = (await this.allIds()).ids;
+      if (prefix !== this.settings.idPrefix) throw new Error('採番中に接頭辞が変更されました。再実行してください');
+      const id = nextId(ids, prefix);
       if (doc.read() !== before) throw new Error('採番中に文書が変更されました。再実行してください');
-      doc.change([assignIdChange(before, offset, id, new Date().toISOString())]);
+      doc.change([assignIdChange(before, offset, id, new Date().toISOString(), this.settings.knownPrefixes)]);
     });
   }
   async assignAfterEnter(view: EditorView, path: string, current: () => EnterCandidate | null) {
@@ -224,7 +234,9 @@ export default class TaskInboxPlugin extends Plugin {
       const info = view.state.field(editorInfoField, false);
       if (!info?.editor || info.file?.path !== path) return;
       const doc = this.document(info.editor, info);
+      const prefix = this.settings.idPrefix;
       const { ids, inconsistentEditors } = await this.allIds();
+      if (prefix !== this.settings.idPrefix) throw new Error('採番中に接頭辞が変更されました。再実行してください');
       if (inconsistentEditors) {
         throw new Error('ペイン間の内容が一致しません。自動採番を中止しました');
       }
@@ -234,15 +246,15 @@ export default class TaskInboxPlugin extends Plugin {
         || latest?.file?.path !== path || latest.editor !== info.editor) return;
       const text = doc.read();
       if (text.slice(candidate.from, candidate.to) !== candidate.raw) return;
-      const id = nextId([...ids, ...parseTasks(text).map(task => task.id)]);
-      doc.change([assignIdChange(text, candidate.to, id, new Date().toISOString())]);
+      const id = nextId([...ids, ...parseTasks(text, this.settings.knownPrefixes).map(task => task.id)], prefix);
+      doc.change([assignIdChange(text, candidate.to, id, new Date().toISOString(), this.settings.knownPrefixes)]);
     }));
     this.autoAssignQueue = operation.catch(() => {});
     return operation;
   }
   act(doc: TaskDocument, id: string, action: Action, expected?: Snapshot) {
     this.run(async () => {
-      const snapshot = expected ?? await this.service.capture(doc, id), task = parseTasks(doc.read()).find(t => t.id === id);
+      const snapshot = expected ?? await this.service.capture(doc, id), task = parseTasks(doc.read(), this.settings.knownPrefixes).find(t => t.id === id);
       if (!task || task.raw !== snapshot.raw) throw new Error('操作開始後にタスクが変更されました');
       const metadata = snapshot.detail?.metadata ?? task.metadata;
       const restore = () => { if (this.disposed) return; const view = this.app.workspace.getLeavesOfType('markdown').map(l => l.view as MarkdownView).find(v => v.file?.path === doc.path); view?.editor.focus(); };
@@ -263,7 +275,7 @@ export default class TaskInboxPlugin extends Plugin {
     if (!this.managed(info.file?.path)) return;
     const pointer = this.contextTarget;
     const task = pointer && pointer.editor === editor && pointer.path === info.file?.path && Date.now() - pointer.time < 1000
-      ? parseTasks(editor.getValue()).find(t => t.id === pointer.id) : this.taskAt(editor);
+      ? parseTasks(editor.getValue(), this.settings.knownPrefixes).find(t => t.id === pointer.id) : this.taskAt(editor);
     if (!task) return;
     const doc = this.document(editor, info), metadata = this.metadata(task).metadata;
     const details = this.index.get(task.id) ?? [];
@@ -284,7 +296,7 @@ export default class TaskInboxPlugin extends Plugin {
     return { metadata: detail?.metadata ?? task.metadata, diagnostics };
   }
   private cacheText(path: string, text: string) {
-    const data = frontmatter(text), filename = nameId(path);
+    const data = frontmatter(text), filename = nameId(path, this.settings.knownPrefixes);
     if (filename && filename !== data.id) { data.invalid = true; data.diagnostics.push('ファイル名とFrontmatterのidが矛盾'); }
     this.cache.set(path, { path, text, ...data }); this.reindex();
   }
@@ -295,8 +307,8 @@ export default class TaskInboxPlugin extends Plugin {
   }
   private reindex() {
     this.index.clear();
-    for (const detail of this.cache.values()) for (const id of new Set([nameId(detail.path), frontmatter(detail.text).id])) {
-      if (id && /^TASK-\d+$/.test(id)) { const matches = this.index.get(id) ?? []; matches.push(detail); this.index.set(id, matches); }
+    for (const detail of this.cache.values()) for (const id of new Set([nameId(detail.path, this.settings.knownPrefixes), frontmatter(detail.text).id])) {
+      if (id && isTaskId(id, this.settings.knownPrefixes)) { const matches = this.index.get(id) ?? []; matches.push(detail); this.index.set(id, matches); }
     }
     this.refresh();
   }

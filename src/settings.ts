@@ -1,17 +1,18 @@
 import { PluginSettingTab, Setting } from 'obsidian';
 import type { App } from 'obsidian';
 import type TaskInboxPlugin from './main.ts';
-import { validatePaths } from './core/tasks.ts';
+import { validatePaths, validPrefix } from './core/tasks.ts';
 
 export interface Label { name: string; color: string }
 export interface Settings {
   inboxPath: string; tasksDirectory: string; archivePath: string;
   enabled: boolean; showElapsed: boolean; showDue: boolean; hideInlineMetadata: boolean;
   showCompletedMetadata: boolean; labels: Record<string, Label>;
+  idPrefix: string; knownPrefixes: string[];
 }
 export const defaults: Settings = {
   inboxPath: 'Inbox.md', tasksDirectory: 'Tasks', archivePath: 'Done.md', enabled: true,
-  showElapsed: true, showDue: true, hideInlineMetadata: true, showCompletedMetadata: false, labels: {},
+  showElapsed: true, showDue: true, hideInlineMetadata: true, showCompletedMetadata: false, labels: {}, idPrefix: 'TASK', knownPrefixes: ['TASK'],
 };
 export const validColor = (value: string) => /^#[0-9a-f]{6}$/i.test(value);
 
@@ -26,6 +27,16 @@ export class TaskInboxSettings extends PluginSettingTab {
       try { validatePaths(this.plugin.settings.inboxPath, this.plugin.settings.tasksDirectory, this.plugin.settings.archivePath); error.textContent = ''; }
       catch (e) { error.textContent = String(e); }
     };
+    let prefix = this.plugin.settings.idPrefix;
+    new Setting(containerEl).setName('タスクIDの接頭辞')
+      .setDesc('新しいIDに使用します。空白、ファイル名やMarkdownに使えない文字、先頭のドットは使用できません。')
+      .addText(input => input.setValue(prefix).onChange(value => { prefix = value; }))
+      .addButton(button => button.setButtonText('保存').onClick(async () => {
+        if (!validPrefix(prefix)) { error.textContent = '接頭辞に空白、ファイル名やMarkdownに使えない文字、先頭のドットは使用できません。'; return; }
+        this.plugin.settings.idPrefix = prefix;
+        this.plugin.settings.knownPrefixes = [...new Set([...this.plugin.settings.knownPrefixes, prefix])];
+        validate(); await this.plugin.saveSettings();
+      }));
     for (const [key, name, description] of [
       ['inboxPath', 'Inbox file', '標準エディタで開くMarkdownファイル。装飾はこのファイルだけに適用します。'],
       ['tasksDirectory', 'Tasks directory', '詳細ノートの保存先フォルダ。'],

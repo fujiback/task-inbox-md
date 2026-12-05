@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { frontmatter, updateFrontmatter, createDetail, undoPatch } from './frontmatter.ts';
-import { parseTasks, inlineChanges, transition, archiveCandidates, validatePaths } from './tasks.ts';
+import { parseTasks, inlineChanges, transition, archiveCandidates, validatePaths, isTaskId } from './tasks.ts';
 import type { Task, Metadata, Patch, Status, Change } from './tasks.ts';
 
 export interface Paths { inboxPath: string; tasksDirectory: string; archivePath: string }
@@ -22,7 +22,10 @@ export interface Detail { path: string; text: string; metadata: Metadata; invali
 export interface Snapshot { doc: TaskDocument; id: string; raw: string; directory: string; detail?: Detail }
 const identity = (text: string) => text.replace(/\r?\n$/, '');
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
-export const nameId = (path: string) => /^(TASK-\d+)(?:\s[^/]*)?\.md$/i.exec(path.split('/').at(-1) ?? '')?.[1];
+export const nameId = (path: string, prefixes: readonly string[] = ['TASK']) => {
+  const id = /^(\S+-\d+)(?:\s[^/]*)?\.md$/i.exec(path.split('/').at(-1) ?? '')?.[1];
+  return id && isTaskId(id, prefixes) ? id : undefined;
+};
 
 function detailName(id: string, title: string): string {
   const safe = title.replace(/[\\/:*?"<>|#[\]^\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -42,6 +45,7 @@ export class TaskService {
   journal: Journal[];
   clock: () => string;
   busy = false;
+  prefixes: readonly string[] = ['TASK'];
   onBusy: () => void = () => {};
   constructor(io: TaskIO, paths: Paths, journal: Journal[] = [], clock = () => new Date().toISOString()) {
     this.io = io; this.paths = paths; this.journal = journal; this.clock = clock;
@@ -52,7 +56,7 @@ export class TaskService {
     try { return await work(); } finally { this.busy = false; this.onBusy(); }
   }
   private current(doc: TaskDocument, id: string, raw?: string): Task {
-    const matches = parseTasks(doc.read()).filter(t => t.id === id);
+    const matches = parseTasks(doc.read(), this.prefixes).filter(t => t.id === id);
     if (matches.length !== 1) throw new Error(`${id}: タスクが消失または重複しています`);
     if (raw !== undefined && matches[0].raw !== raw) throw new Error(`${id}: 操作開始後にタスクが変更されました`);
     return matches[0];
@@ -62,7 +66,7 @@ export class TaskService {
     for (const path of this.io.list(directory)) {
       const text = await this.io.read(path);
       if (text === null) continue;
-      const data = frontmatter(text), filename = nameId(path);
+      const data = frontmatter(text), filename = nameId(path, this.prefixes);
       if (filename !== id && data.id !== id) continue;
       if (filename && filename !== data.id) throw new Error(`${id}: ファイル名とFrontmatterのidが矛盾しています (${path})`);
       matches.push({ path, text, ...data });
@@ -159,12 +163,13 @@ export class TaskService {
     return this.exclusive(async () => {
       const paths = validatePaths(this.paths.inboxPath, this.paths.tasksDirectory, this.paths.archivePath);
       if (doc.path !== paths.inboxPath) throw new Error('Inboxをアクティブにしてください');
-      const { candidates, skipped } = archiveCandidates(doc.read());
+      const sourceText = doc.read();
+      const { candidates, skipped } = archiveCandidates(sourceText, parseTasks(sourceText, this.prefixes));
       if (!candidates.length) return { moved: 0, skipped };
       this.assertClosed(paths.archivePath);
       const before = await this.io.read(paths.archivePath);
-      if (before !== null && /^TASK-\d+$/.test(frontmatter(before).id ?? '')) throw new Error('Doneはタスク詳細ノートと兼用できません');
-      const existing = parseTasks(before ?? '');
+      if (before !== null && isTaskId(frontmatter(before).id ?? '', this.prefixes)) throw new Error('Doneはタスク詳細ノートと兼用できません');
+      const existing = parseTasks(before ?? '', this.prefixes);
       const selected: Task[] = [], fresh: Task[] = [];
       for (const task of candidates) {
         const matches = existing.filter(t => t.id === task.id);
@@ -206,7 +211,8 @@ export class TaskService {
       const verified = await this.io.read(paths.archivePath);
       if (verified !== after) throw new Error('Doneが変更されました。Inboxを保持しました');
       this.assertClosed(paths.archivePath);
-      const current = archiveCandidates(doc.read()).candidates;
+      const currentText = doc.read();
+      const current = archiveCandidates(currentText, parseTasks(currentText, this.prefixes)).candidates;
       const safe = selected.flatMap(original => {
         const matches = current.filter(t => t.id === original.id && identity(t.block) === identity(original.block));
         if (matches.length !== 1) { skipped.push(`${original.id}: 元タスクが変更されたため保持しました`); return []; }
@@ -216,7 +222,8 @@ export class TaskService {
         doc.change(safe.map(t => ({ from: t.blockFrom, to: t.blockTo, text: '' })));
       } catch (error) {
         // Only a source that is demonstrably untouched can retry automatically.
-        const untouched = archiveCandidates(doc.read()).candidates;
+        const untouchedText = doc.read();
+        const untouched = archiveCandidates(untouchedText, parseTasks(untouchedText, this.prefixes)).candidates;
         try {
           await this.save(this.journal.map(r => safe.some(t => t.id === r.id && r.source === doc.path
             && r.destination === paths.archivePath && untouched.some(u => u.id === t.id && identity(u.block) === identity(t.block)))

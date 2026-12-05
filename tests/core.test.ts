@@ -2,8 +2,20 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseTasks, applyChanges, inlineChanges, transition, nextStatus, archiveCandidates,
-  parseDate, dateDisplay, validatePaths, nextId, assignIdChange,
+  parseDate, dateDisplay, validatePaths, nextId, assignIdChange, validPrefix,
 } from '../src/core/tasks.ts';
+
+test('configured and historical prefixes are recognized and numbered separately', () => {
+  const prefixes = ['TASK', '仕事', 'A+B'];
+  const text = '- [ ] TASK-2 old\n- [ ] 仕事-3 日本語\n- [ ] A+B-9 特殊文字\n- [ ] OTHER-1 普通の行\n';
+  assert.deepEqual(parseTasks(text, prefixes).map(t => t.id), ['TASK-2', '仕事-3', 'A+B-9']);
+  assert.equal(nextId(['TASK-100', '仕事-3', '仕事-9'], '仕事'), '仕事-10');
+  assert.equal(nextId(['A+B-5'], 'A+B'), 'A+B-6');
+  assert.equal(nextId(['TASK-100'], 'task'), 'task-101');
+  assert.ok(validPrefix('仕事') && validPrefix('A+B'));
+  assert.ok(!validPrefix('') && !validPrefix('a b') && !validPrefix('a/b') && !validPrefix('.hidden') && !validPrefix('a`b'));
+  assert.throws(() => assignIdChange(text, text.indexOf('仕事-3'), '仕事-10', '2026-12-05', prefixes));
+});
 
 test('syntax tree excludes fences, frontmatter, code spans and non-ID tasks', () => {
   const source = '---\nexample:\n  - [ ] TASK-90 fake\n---\n# Inbox\n\n'
